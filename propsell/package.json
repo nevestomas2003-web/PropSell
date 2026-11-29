@@ -1,0 +1,8 @@
+{
+  "name": "propsell",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test test/logica.test.mjs" },
+  "dependencies": { "@neondatabase/serverless": "^1.0.0" }
+}
