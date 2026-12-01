@@ -590,11 +590,31 @@ function localGenerate(ad){
   return { titulo, descricao: d };
 }
 // Modo local — coerência por palavras-chave
+// Conflito entre os campos do formulário (tipologia, área) e o que as notas dizem. Determinístico, sem IA.
+function conflitosDados(ad){
+  const notas = String(ad.notas||'').replace(/^Transcrição da nota de voz:[ \t]*$/gim,'');
+  const out = [];
+  const tip = String(ad.tipologia||'').toUpperCase().replace(/\s/g,'');
+  const tn = [...new Set((notas.match(/\bT\s?\d\b/gi)||[]).map(x => x.toUpperCase().replace(/\s/g,'')))];
+  if (/^T\d$/.test(tip) && tn.length && !tn.includes(tip)){
+    out.push({ id: uid(), campo:'tipologia', valorCampo: tip, valorNotas: tn[0], afirmacao: `Tipologia: ${tn[0]} nas notas, ${tip} no formulário`, motivo: `As suas notas dizem ${tn[0]}, mas o campo Tipologia tem ${tip}. Escolha qual está certo.`, trecho:'', trechoNotas:'', sugestao:'', decisao:null });
+  }
+  const af = parseArea(ad.area);
+  if (af > 0){
+    const re = /(\d+(?:[.,]\d+)?)\s*(?:m2|m²|metros quadrados)/gi; let m; const vals = [];
+    while ((m = re.exec(notas))){ const antes = notas.slice(Math.max(0, m.index - 30), m.index).toLowerCase(); if (/terreno|jardim|lote|varanda|terra[cç]o|garagem|arrecada|quintal|cave|sótão|sotao|quarto|sala|cozinha/.test(antes)) continue; const v = parseArea(m[1]); if (v > 0) vals.push(v); }
+    if (vals.length === 1 && Math.abs(vals[0] - af) / af > 0.1){
+      const v = vals[0], fmt = x => x.toLocaleString('pt-PT') + ' m²';
+      out.push({ id: uid(), campo:'area', valorCampo: String(ad.area), valorNotas: String(v), afirmacao: `Área: ${fmt(v)} nas notas, ${fmt(af)} no formulário`, motivo: `As suas notas dizem ${fmt(v)}, mas o campo Área tem ${fmt(af)}. Escolha qual está certo.`, trecho:'', trechoNotas:'', sugestao:'', decisao:null });
+    }
+  }
+  return out;
+}
 function localCoherence(ad){
   const texto = `${ad.titulo||''}\n${ad.descricao||''}`;
   const notas = ad.notas||'';
   const feats = approved(ad).map(c => c.nome).join(' | ');
-  const out = [];
+  const out = conflitosDados(ad);
   for (const [nome, re] of KEYWORDS){
     const m = texto.match(re) || notas.match(re);
     if (m && !re.test(feats)) out.push({ id: uid(), afirmacao: nome, motivo: `A afirmação «${nome}» não tem suporte nas características validadas a partir das fotografias.`, trecho: (texto.match(re)||[''])[0], trechoNotas: (notas.match(re)||[''])[0], sugestao: '', decisao: null });
@@ -1068,13 +1088,14 @@ Se tudo estiver suportado, devolve lista vazia. Responde apenas com JSON: {"disc
     const texto = `${ad.titulo}\n${ad.descricao}`.toLowerCase(), notas = String(ad.notas||'').toLowerCase();
     const corpo = normAf(`${ad.notas||''} ${ad.titulo||''} ${ad.descricao||''}`);
     const doAgente = d => { const t = normAf(d.afirmacao).split(' ').filter(w => w.length > 3); return !t.length || t.some(w => corpo.includes(w.slice(0, Math.max(4, w.length - 2)))); };   // se nenhuma palavra da afirmação consta do texto do agente, não é afirmação dele
-    return j.discrepancias.filter(d => d && d.afirmacao && !discRuido(d) && doAgente(d)).map(d => {
+    const lista = j.discrepancias.filter(d => d && d.afirmacao && !discRuido(d) && doAgente(d)).map(d => {
       const tt = d.trecho_texto || d.trecho || '', tn = d.trecho_notas || '';
       return { id: uid(), afirmacao: String(d.afirmacao), motivo: String(d.motivo||''),
         trecho: tt && texto.includes(String(tt).toLowerCase()) ? String(tt) : '',
         trechoNotas: tn && notas.includes(String(tn).toLowerCase()) ? String(tn) : '',
         sugestao: (String(d.sugestao||'').length > 120 || /decis[aã]o do agente|corrigir as notas|se a casa/i.test(String(d.sugestao||''))) ? '' : String(d.sugestao||'').trim(), decisao: null };
     });
+    return [...conflitosDados(ad), ...lista];
   });
 }
 const errMsg = e => e.kind==='trial' ? 'O período de teste terminou. Crie uma conta para continuar a usar a IA; os seus anúncios mantêm-se.' : e.kind==='sessao' ? 'A sessão terminou. Entre de novo.' : e.kind==='quota' ? 'Quota diária de IA esgotada. Pode escrever manualmente ou usar o modo local; a quota repõe-se amanhã.' : e.kind==='timeout' ? 'A IA demorou demasiado.' : e.kind==='rede' ? 'Falha ao contactar o servidor.' : e.kind==='invalida' ? 'A IA devolveu uma resposta inválida.' : 'A IA não está disponível neste ambiente.';
@@ -1565,7 +1586,11 @@ function step3(ad){
   <div id="savebox"></div>`;
 }
 function discCards(ad){
-  return (ad.discrepancias||[]).map(d => `<div class="disc ${d.decisao?'done':''}">
+  return (ad.discrepancias||[]).map(d => d.campo ? `<div class="disc ${d.decisao?'done':''}">
+    <div class="row spread"><strong>${esc(d.afirmacao)}</strong>${d.decisao?`<span class="chip ${d.decisao==='descartada'?'warn':'ok'}">${d.decisao==='alterada'?'Campo corrigido':'Mantido o formulário'}</span>`:'<span class="chip warn">Por resolver</span>'}</div>
+    <div class="hint">${esc(d.motivo)}</div>
+    ${d.decisao?`<div class="row"><button class="btn small" data-act="d-reopen" data-id="${d.id}">Alterar decisão</button></div>`:`<div class="row"><button class="btn small" data-act="d-campo-manter" data-id="${d.id}">Manter ${esc(d.campo==='area'?d.valorCampo+' m²':d.valorCampo)}</button><button class="btn small primary" data-act="d-campo-corrigir" data-id="${d.id}">Corrigir para ${esc(d.campo==='area'?d.valorNotas+' m²':d.valorNotas)}</button></div>`}
+  </div>` : `<div class="disc ${d.decisao?'done':''}">
     <div class="row spread"><strong>${esc(d.afirmacao)}</strong>${d.decisao?`<span class="chip ${d.decisao==='descartada'?'warn':'ok'}">${d.decisao==='mantida'?'Alterações mantidas':d.decisao==='alterada'?'Alterada por si':'Descartada (assumida por si)'}</span>`:'<span class="chip warn">Por resolver</span>'}</div>
     <div class="hint">${esc(d.motivo)}</div>
     ${d.trechoNotas?`<div class="hint">Nas suas notas: <del>${esc(d.trechoNotas)}</del> <ins>${d.sugestao?esc(d.sugestao):'(remover)'}</ins></div>`:''}
@@ -2047,6 +2072,8 @@ document.addEventListener('click', async ev => {
     case 'f-add': { const i = $('#f-new'); const v = i.value.trim(); if (!v){ toast('Escreva o nome da característica.'); i.focus(); break; } ad.caracteristicas.push({id:uid(), nome:v.toLowerCase(), confianca:100, origem:'manual', decisao:'aprovada'}); ad.extraido = true; featChanged(ad); break; }
     case 'to-proposta': await conferirEGerar(ad); break;
     case 'conf-run': ad.confNotas = null; await conferirNotas(ad); render(); break;
+    case 'd-campo-manter': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); d.decisao = 'descartada'; discChanged(ad); break; }
+    case 'd-campo-corrigir': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); ad[d.campo] = d.valorNotas; d.decisao = 'alterada'; discChanged(ad); toast('Campo corrigido. Se o título ou a descrição mencionam o valor antigo, edite-os ou gere de novo.'); break; }
     case 'd-keep': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); applyDisc(ad, d, d.sugestao); d.decisao='mantida'; discChanged(ad); break; }
     case 'd-drop': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id);
       const ok = await dialog({ title:'Descartar o aviso?', text:`<div>A afirmação <strong>«${esc(d.afirmacao||'')}»</strong> <u>não tem suporte nas fotografias</u>. Se descartar, ela fica no anúncio e a responsabilidade passa a ser sua.</div><div class="hint">Pode mudar de ideias em «Alterar decisão».</div>`, ok:'Descartar e assumir', cancel:'Voltar', danger:true });
@@ -2059,6 +2086,7 @@ document.addEventListener('click', async ev => {
     case 'd-apply': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); const novo = String(d.edicao ?? '').trim(); applyDisc(ad, d, novo); d.sugestao = novo; d.editando = false; d.decisao = 'alterada'; discChanged(ad); toast('Alteração aplicada ao texto e às notas.'); break; }
     case 'd-reopen': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); let aviso = false;
       if (d.snap){ for (const f of ['titulo','descricao','notas']){ if (ad[f] === d.snap.after[f]) ad[f] = d.snap.before[f]; else if (ad[f] !== d.snap.before[f]) aviso = true; } }
+      if (d.campo && d.decisao === 'alterada' && String(ad[d.campo]) === String(d.valorNotas)) ad[d.campo] = d.valorCampo;
       d.snap = null; d.decisao = null; d.editando = false; d.manual = false; ad.revisado = false; ad.estado = computeEstado(ad); touch(ad); rerenderDisc(ad);
       toast(aviso ? 'Decisão reaberta. O texto mudou depois desta decisão: confirme-o à mão.' : 'Decisão reaberta. Pode escolher outra vez.'); break; }
     case 'd-cancel': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); d.editando = false; d.manual = false; rerenderDisc(ad); break; }
