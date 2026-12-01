@@ -84,6 +84,8 @@ export default async (req) => {
       body: JSON.stringify({
         model: MODEL,
         max_tokens: 1500,
+        // Conferências e extração têm de dar a mesma resposta ao mesmo pedido; a geração de texto mantém alguma variação.
+        ...(tipo === 'coerencia' || tipo === 'extracao' ? { temperature: 0 } : {}),
         system: sistema,
         messages: [{ role: 'user', content }],
       }),

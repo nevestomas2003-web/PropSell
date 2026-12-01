@@ -1037,9 +1037,18 @@ Responde apenas com JSON: {"titulo":"...","titulos_alternativos":["...","..."],"
     return { titulo, descricao: String(j.descricao).trim(), preco: Number(j.preco_eur) > 0 ? Math.round(Number(j.preco_eur)/1000)*1000 : '', precoNota: String(j.nota_preco||''), _alt: alt };
   });
 }
+// A IA às vezes lista como «discrepância» algo que ela própria diz estar suportado (ou que o pedido mandou ignorar). Descarta-se: não é uma decisão para o agente.
+const discRuido = d => /\b(est[aá]|é|são|foi|foram)\s+(devidamente\s+)?suportad[oa]s?\b|suportad[oa]s?\s+pelas?\s+caracter|devem?\s+ser\s+ignorad|ignorad[oa]s?\s+(conforme|segundo|de acordo)|n[aã]o\s+(é|há|existe)\s+(uma\s+)?discrep|sem\s+discrep/i.test(String(d.motivo||''));
+const normAf = x => String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+// Ao conferir de novo, o que o agente já decidiu não volta a ser perguntado (mesma afirmação, ou uma contida na outra).
+function herdarDecisoes(novas, antigas){
+  const dec = (antigas||[]).filter(d => d.decisao).map(d => ({ n: normAf(d.afirmacao), decisao: d.decisao }));
+  novas.forEach(d => { const n = normAf(d.afirmacao); const h = dec.find(o => o.n === n || (Math.min(o.n.length, n.length) >= 8 && (o.n.includes(n) || n.includes(o.n)))); if (h) d.decisao = h.decisao; });
+  return novas;
+}
 async function aiCoherence(ad){
   return callAI('Validação de coerência', async (s, signal) => {
-    const dados = { notas_do_agente: sanitizeNotes(ad.notas).texto, titulo: ad.titulo, descricao: ad.descricao, caracteristicas_confirmadas_a_partir_das_fotografias: approved(ad).map(c=>c.nome), numero_de_fotografias: ad.fotos.length };
+    const dados = { notas_do_agente: sanitizeNotes(ad.notas).texto.replace(/^Transcrição da nota de voz:[ \t]*$/gim,'').trim(), titulo: ad.titulo, descricao: ad.descricao, caracteristicas_confirmadas_a_partir_das_fotografias: approved(ad).map(c=>c.nome), numero_de_fotografias: ad.fotos.length };
     const prompt = `Verifica a coerência entre o que o agente escreveu e o que as fotografias mostram. ${GUARDA_NOTAS}
 Dados: ${JSON.stringify(dados)}
 Começa pelas NOTAS DO AGENTE e depois pelo título e pela descrição. Procura afirmações FÍSICAS (divisões, equipamentos, acabamentos, luminosidade, espaços exteriores) em qualquer um deles que NÃO tenham suporte nas características confirmadas a partir das fotografias, ou que as contradigam. Isto inclui afirmações que só aparecem nas notas e que o texto omitiu. Ignora tipologia, área, preço e localização. A ausência de uma foto de algo é uma discrepância a decidir pelo agente. Se o texto ainda estiver vazio, verifica só as notas.
@@ -1048,7 +1057,7 @@ Se tudo estiver suportado, devolve lista vazia. Responde apenas com JSON: {"disc
     const j = await askJSON(s, signal, prompt);
     if (!j || !Array.isArray(j.discrepancias)) throw new AIError('invalida', 'Formato inesperado.');
     const texto = `${ad.titulo}\n${ad.descricao}`.toLowerCase(), notas = String(ad.notas||'').toLowerCase();
-    return j.discrepancias.filter(d => d && d.afirmacao).map(d => {
+    return j.discrepancias.filter(d => d && d.afirmacao && !discRuido(d)).map(d => {
       const tt = d.trecho_texto || d.trecho || '', tn = d.trecho_notas || '';
       return { id: uid(), afirmacao: String(d.afirmacao), motivo: String(d.motivo||''),
         trecho: tt && texto.includes(String(tt).toLowerCase()) ? String(tt) : '',
@@ -1384,7 +1393,7 @@ function render(){
   $('#root').innerHTML = html;
   const m = $('#main'); if (m){ m.scrollTop = keep; if (anim) m.classList.add(anim); }
   const nv = $('nav.tabs'); if (nv && V._navTo !== undefined){ const moved = V._navIdx !== undefined && V._navIdx !== V._navTo; void nv.offsetWidth; nv.style.setProperty('--i', V._navTo); if (moved) nv.classList.add('moved'); V._navIdx = V._navTo; }
-  if (V.name === 'edit' && V.step === 3) refreshStep3();
+  if (V.name === 'edit' && V.step === 3){ refreshStep3(); const m2 = $('#main'); if (m2 && keep) m2.scrollTop = keep; }   // o passo 3 só fica com a altura final depois de refreshStep3: repor o scroll aqui
 }
 const refLine = a => `<span class="ref">Ref. ${esc(adRef(a))}</span> · ${esc(a.estado)}${a.modoLocal ? ' · modo local' : ''}`;
 function header(title, sub, back, subHtml){
@@ -2145,12 +2154,12 @@ function applyReplace(ad, trecho, sugestao){
 }
 async function conferirNotas(ad){
   showLoading('A conferir as notas com as fotografias…');
-  const assumidas = new Set((ad.discrepancias||[]).filter(d => d.decisao === 'descartada').map(d => d.afirmacao.toLowerCase()));
+  const anteriores = (ad.discrepancias||[]).map(d => ({ afirmacao: d.afirmacao, decisao: d.decisao }));
   const antes = { titulo: ad.titulo, descricao: ad.descricao }; ad.titulo = ''; ad.descricao = '';
   try { if (!online()) throw new AIError('rede','offline'); ad.discrepancias = await aiCoherence(ad); }
   catch(e){ ad.discrepancias = localCoherence(ad); toast('Conferência em modo local: a IA não respondeu.'); }
   ad.titulo = antes.titulo; ad.descricao = antes.descricao;
-  ad.discrepancias.forEach(d => { if (assumidas.has(d.afirmacao.toLowerCase())) d.decisao = 'descartada'; });
+  herdarDecisoes(ad.discrepancias, anteriores);
   ad.confNotas = 'ok'; touch(ad); hideLoading();
 }
 async function conferirEGerar(ad){
