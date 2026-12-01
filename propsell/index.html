@@ -1001,18 +1001,40 @@ Responde apenas com JSON: {"caracteristicas":[{"nome":"...","confianca":88,"foto
     return j.caracteristicas.filter(c => c && c.nome).map(c => ({ nome: String(c.nome).trim().toLowerCase(), confianca: Math.max(0, Math.min(100, Number(c.confianca)||0)), foto: Number(c.foto)||null }));
   }, EXTR_TIMEOUT_MS);
 }
+// Título de anúncio: limpeza determinística do que a IA devolve (regras de bom título para portais).
+function limparTitulo(t, max){
+  const bordas = x => x.replace(/^[-–—•*.,;:\s]+|[-–—•*.,;:\s]+$/g,'');
+  let x = bordas(String(t||'').replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}]/gu,'').replace(/["“”«»]/g,'').replace(/!+/g,'').replace(/\s+/g,' '));
+  const letras = x.replace(/[^A-Za-zÀ-ÿ]/g,'');
+  if (letras.length > 6 && letras === letras.toUpperCase()){   // TUDO EM MAIÚSCULAS → maiúscula só nos nomes próprios e na tipologia
+    x = x.toLowerCase().split(' ').map((w,i) => /^t\d/.test(w) ? w.toUpperCase() : (i && /^(e|de|do|da|dos|das|em|no|na|com|a|o|para|ao)$/.test(w) ? w : w[0].toUpperCase()+w.slice(1))).join(' ');
+  }
+  x = bordas(x.replace(/\b(oportunidade única|não perca|imperdível|a não perder|de sonho)\b[\s,.:\-–]*/gi,'').replace(/\s{2,}/g,' '));
+  if (x.length > max){ x = x.slice(0, max).replace(/[\s,;:\-–]+\S*$/,''); }
+  x = bordas(x.replace(/\s+(e|de|do|da|dos|das|em|no|na|com|a|o|para|ao)$/i,''));
+  return x ? x[0].toUpperCase() + x.slice(1) : x;
+}
 async function aiGenerate(ad, instrucoes){
   return callAI('Geração de título, descrição e preço', async (s, signal) => {
     const dados = { tipologia: ad.tipologia, localizacao: sanitizeNotes(ad.localizacao).texto, area_m2: parseArea(ad.area), notas_do_agente: sanitizeNotes(ad.notas).texto, caracteristicas_confirmadas: approved(ad).map(c=>c.nome), tem_fotografias: ad.fotos.length>0 };
     const prompt = `Escreve um anúncio imobiliário em português de Portugal, tom profissional e rigoroso, para este imóvel.
 ${GUARDA_NOTAS}
 Dados (usa SÓ estes dados, não acrescentes divisões, equipamentos ou características que neles não constem): ${JSON.stringify(dados)}
-Título: até 80 caracteres. Descrição: 80 a 140 palavras, dois parágrafos curtos, sem exageros nem superlativos vazios.${instrucoes?`\nInstruções do agente para esta nova versão (cumpre-as sem acrescentar nada que não conste dos dados): ${String(instrucoes).slice(0,300)}`:''}
+TÍTULO. Escreve o melhor título possível para um portal imobiliário (Idealista, Imovirtual):
+- Máximo 70 caracteres, numa só frase, sem ponto final.
+- Estrutura: tipologia + 1 ou 2 pontos fortes REAIS + localização. Exemplos de forma (não copies o conteúdo): "T2 com varanda e luz natural em Alvalade, Lisboa"; "Moradia T4 com jardim em Cascais".
+- Começa pela tipologia (ou "Moradia T3", "Apartamento T2" se os dados o indicarem). Inclui sempre a localização (freguesia ou concelho) pelo nome que consta dos dados.
+- Os pontos fortes têm de vir das características confirmadas ou das notas do agente. Escolhe os que mais pesam na decisão de quem procura casa (varanda, terraço, jardim, garagem, elevador, remodelado, luz natural, vista), por essa ordem de importância. Se houver só um, usa só esse.
+- PROIBIDO: preço, área em m² (já aparece na ficha), maiúsculas contínuas, pontos de exclamação, emojis, aspas, siglas ou abreviaturas obscuras, superlativos e fórmulas vazias ("oportunidade única", "imperdível", "de sonho", "excelente", "fantástico"), e qualquer coisa que não esteja nos dados.
+- "titulos_alternativos": mais 2 títulos diferentes entre si e do principal, com a mesma qualidade e as mesmas regras (muda o ponto forte em destaque ou a ordem).
+DESCRIÇÃO. 80 a 140 palavras, dois parágrafos curtos, sem exageros nem superlativos vazios.${instrucoes?`\nInstruções do agente para esta nova versão (cumpre-as sem acrescentar nada que não conste dos dados): ${String(instrucoes).slice(0,300)}`:''}
 Preço: estimativa indicativa de valor de mercado em euros, com base na tipologia, na área e na localização; se não tiveres base razoável, "preco_eur": null. Não tens acesso a dados de mercado atuais e deves dizê-lo. "nota_preco" é uma frase curta a justificar a estimativa ou a explicar porque não há.
-Responde apenas com JSON: {"titulo":"...","descricao":"...","preco_eur":null,"nota_preco":"..."}`;
+Responde apenas com JSON: {"titulo":"...","titulos_alternativos":["...","..."],"descricao":"...","preco_eur":null,"nota_preco":"..."}`;
     const j = await askJSON(s, signal, prompt);
     if (!j || !j.titulo || !j.descricao) throw new AIError('invalida', 'Faltam título ou descrição.');
-    return { titulo: String(j.titulo).trim(), descricao: String(j.descricao).trim(), preco: Number(j.preco_eur) > 0 ? Math.round(Number(j.preco_eur)/1000)*1000 : '', precoNota: String(j.nota_preco||'') };
+    const titulo = limparTitulo(j.titulo, 80); if (!titulo) throw new AIError('invalida', 'Faltam título ou descrição.');
+    const alt = (Array.isArray(j.titulos_alternativos) ? j.titulos_alternativos : []).map(x => limparTitulo(x, 80)).filter((x,i,a) => x && x.toLowerCase() !== titulo.toLowerCase() && a.findIndex(y => y.toLowerCase() === x.toLowerCase()) === i).slice(0,2);
+    return { titulo, descricao: String(j.descricao).trim(), preco: Number(j.preco_eur) > 0 ? Math.round(Number(j.preco_eur)/1000)*1000 : '', precoNota: String(j.nota_preco||''), _alt: alt };
   });
 }
 async function aiCoherence(ad){
@@ -1451,11 +1473,11 @@ function step1(ad){
     <div class="row spread"><h2>Fotografias</h2><span class="chip">${ad.fotos.length}/${MAX_FOTOS}</span></div>
     ${ad.fotos.length ? '' : `<label class="drop" for="in-gal">${ICON.camera}Adicione as fotografias da visita<span>Toque para escolher da galeria, ou use «Tirar foto»</span></label>`}
     <div class="grid2"><label class="btn" for="in-cam">${ICON.camera.replace('<svg','<svg width="18" height="18"')} Tirar foto</label><label class="btn" for="in-gal">Escolher da galeria</label></div>
-    <details class="tips"><summary>Dicas para boas fotografias</summary>JPEG ou PNG (e HEIC, se o telemóvel o permitir), com mínimo de 800×600 px. As fotografias são reduzidas automaticamente. Evite fotografar pessoas: os rostos não são desfocados nesta versão.</details>
     <input id="in-cam" class="sr" type="file" accept="image/*" capture="environment">
     <input id="in-gal" class="sr" type="file" accept="image/*,.jpg,.jpeg,.png,.heic,.gif" multiple>
     ${errorsPanel()}
     <div class="pgrid">${ad.fotos.map((f,i)=>`<div class="thumb"><img src="${f.data}" alt="${esc(f.nome)}">${i===0?'<span class="cover-tag">Capa</span>':''}<button data-act="rm-foto" data-id="${f.id}" aria-label="Remover ${esc(f.nome)}">×</button></div>`).join('')}${ad.fotos.length<MAX_FOTOS?`<label class="add" for="in-gal">${ICON.plus}Adicionar</label>`:''}</div>
+    <div class="hint">Até ${MAX_FOTOS} fotografias em JPEG ou PNG (HEIC, se o telemóvel o permitir), com pelo menos 800×600 px. Qualquer tamanho é aceite, porque são reduzidas automaticamente. Evite fotografar pessoas: os rostos não são desfocados nesta versão.</div>
   </div>
   <div class="card">
     <h2>Notas da visita</h2>
@@ -1465,7 +1487,8 @@ function step1(ad){
     <input id="in-aud" class="sr" type="file" accept="audio/*,video/mp4,.m4a,.mp3,.wav,.ogg,.flac">
     ${V.audioErr?`<div class="banner bad" role="alert"><div><strong>${esc(V.audioErr.nome)}</strong>: ${esc(V.audioErr.motivo)}</div><button class="x" data-act="close-audio-err">Fechar</button></div>`:''}
     ${ad.audio?`<div class="field"><div class="row spread"><span class="hint">${esc(ad.audio.nome)} · ${fmtDur(ad.audio.dur)}</span><button class="btn small" data-act="rm-audio">Remover</button></div><audio controls src="${ad.audio.data}"></audio></div>`:''}
-    <div class="hint">A transcrição automática de ficheiros de áudio não está disponível neste ambiente: o áudio fica anexado ao anúncio. Para passar a voz a texto, dite com o teclado.</div>
+    ${ad.audio ? `<button class="btn small" data-act="transcrever">Transcrever áudio para texto</button>` : ''}
+    <div class="hint">A transcrição passa a voz a texto e acrescenta-o às notas, para rever antes de gerar. Funciona com ficheiros até cerca de 3 MB; o servidor envia o áudio ao serviço de IA só para o transcrever. Em alternativa, dite com o teclado.</div>
   </div>
   <button class="btn danger block" data-act="del">Apagar anúncio</button>
   <div class="actionbar"><button class="btn primary block" data-act="gerar">${ICON.spark.replace('<svg','<svg width="18" height="18"')} Gerar anúncio</button></div>`;
@@ -1508,7 +1531,8 @@ function step3(ad){
   return `${erro}${aviso}
   <div class="card">
     ${ad.gerado && !ad.modoLocal && !ad.manual ? `<div class="row">${aiTag()}</div>` : ''}
-    <div class="field"><label for="p-tit">Título</label><input id="p-tit" type="text" data-bind="titulo" data-edit="1" value="${esc(ad.titulo)}"></div>
+    <div class="field"><label for="p-tit">Título</label><input id="p-tit" type="text" data-bind="titulo" data-edit="1" value="${esc(ad.titulo)}" maxlength="80"><div class="hint">${String(ad.titulo||'').length} de 80 caracteres. Tipologia, pontos fortes e localização, sem preço nem exageros.</div>
+      ${(V.titulosAlt && V.titulosAlt.id === ad.id && V.titulosAlt.lista.length) ? `<div class="hint" style="margin-top:6px">Outras sugestões da IA (toque para usar):</div><div class="stack" style="display:flex;flex-direction:column;gap:6px">${V.titulosAlt.lista.map((t,i)=>`<button class="btn small" style="text-align:left;white-space:normal" data-act="tit-alt" data-i="${i}">${esc(t)}</button>`).join('')}</div>` : ''}</div>
     <div class="field"><label for="p-desc">Descrição</label><textarea id="p-desc" data-bind="descricao" data-edit="1" style="min-height:190px">${esc(ad.descricao)}</textarea></div>
     ${ad.gerado && !ad.modoLocal && !ad.manual ? fbRow(ad,'proposta') : ''}
     <div class="field"><label for="p-preco">Preço (€)</label><input id="p-preco" type="text" inputmode="numeric" data-bind="preco" data-price="1" value="${esc(ad.preco)}" placeholder="Indique o preço">
@@ -1624,7 +1648,7 @@ function notesBody(){
     'H9 — Contas e trial: o utilizador entra com email e palavra-passe, ou experimenta sem conta durante 7 dias e 5 gerações (valores propostos, a confirmar com o docente). Ao criar conta, os anúncios do trial passam para ela. As quotas de IA (100 pedidos por dia, 10 regenerações e 20 tentativas de Virtual Staging por anúncio) são aplicadas no servidor.',
     'H7 — Virtual Staging: máximo de 20 imagens decoradas e 20 tentativas por anúncio (RN05 do UC-01). A decoração é uma pré-visualização esquemática, não uma imagem gerada por IA.'];
   const lim = [
-    'Não há transcrição automática de ficheiros de áudio: o áudio é validado e anexado, e a nota passa a texto por escrita ou ditado (microfone do teclado no telemóvel; ditado do sistema no computador, por exemplo Win+H).',
+    'A transcrição de áudio é feita no servidor (modelo Gemini, via AI Gateway da Netlify) e aceita ficheiros até cerca de 3 MB; a nota passa a texto nas notas, para revisão do agente. Fora do servidor (por exemplo na versão de teste) a transcrição é simulada. A transcrição pode errar com sotaques e ruído, por isso é sempre revista.',
     'A câmara abre o seletor de fotografias do dispositivo. Não há gravação de microfone dentro da app. As fotografias são reduzidas automaticamente, sem limite de tamanho do ficheiro.',
     'Os rostos nas fotografias não são desfocados antes do envio à IA. Evite fotografar pessoas.',
     'Virtual Staging: a IA só consegue indicar zonas livres; a app desenha o mobiliário. Uma decoração fotorrealista exigiria um modelo de geração de imagem, que este ambiente não oferece.',
@@ -1703,17 +1727,36 @@ function screenExport(){
   return header('Exportar', '', 'both', refLine(ad)) + `<main id="main">${body}</main>`;
 }
 const canalLimite = c => c.id === 'instagram' ? 600 : 900;
+const CANAL_LINK = {idealista:'https://www.idealista.pt/', imovirtual:'https://www.imovirtual.com/', instagram:'https://www.instagram.com/', facebook:'https://www.facebook.com/'};
+const tagDe = t => { const w = String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-zA-Z0-9]+/g,' ').trim().split(' ').filter(Boolean); return w.length ? '#' + w.map((x,i)=> i ? x[0].toUpperCase()+x.slice(1).toLowerCase() : x.toLowerCase()).join('').slice(0,30) : ''; };
+function hashtagsDe(ad){
+  const base = ['imobiliario','imoveis', ad.tipologia, ...String(ad.localizacao||'').split(/[,;/]/)];
+  const feats = (typeof approved === 'function' ? approved(ad) : []).slice(0,3).map(c => c.nome);
+  const out = []; for (const t of [...base, ...feats]){ const h = tagDe(t); if (h && h.length > 2 && !out.includes(h)) out.push(h); if (out.length >= 8) break; }
+  return out.join(' ');
+}
+function fichaCampos(ad){
+  const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : '';
+  const l = ad.legal || {};
+  const f = [['Título', ad.titulo], ['Tipologia', ad.tipologia], ['Área (m²)', parseArea(ad.area).toLocaleString('pt-PT')], ['Preço', preco], ['Localização', ad.localizacao],
+    ['Certificado energético', l.certificado], ['Licença de utilização', l.isento ? 'Isento (certidão de isenção)' : l.licenca]];
+  const fe = (typeof approved === 'function' ? approved(ad) : []).map(c => c.nome);
+  if (fe.length) f.push(['Características', fe.join(', ')]);
+  return f.filter(x => String(x[1]||'').trim());
+}
 function channelText(ad, c){
   const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : '';
   const ficha = `${ad.tipologia} · ${parseArea(ad.area).toLocaleString('pt-PT')} m²${ad.localizacao?` · ${ad.localizacao}`:''}${preco?` · ${preco}`:''}`;
-  const staging = '';
   const nota = (ad.decoradas||[]).length ? `\n\nNota: ${(ad.decoradas||[]).length} imagem(ns) foram decoradas virtualmente e estão identificadas como tal.` : '';
-  // QUA-03: limite por canal (Instagram ≈ 600, portais e Facebook ≈ 900 caracteres), aplicado à descrição.
+  // QUA-03: limite por canal (Instagram ≈ 600, portais e Facebook ≈ 900 caracteres). No Instagram o limite inclui as hashtags.
   const lim = canalLimite(c);
   let d = c.tipo === 'portal' ? String(ad.descricao||'').trim() : String(ad.descricao||'').replace(/\s+/g,' ').trim();
-  if (d.length > lim) d = d.slice(0, lim-1).replace(/\s+\S*$/,'') + '…';
-  if (c.tipo === 'portal') return `${ad.titulo}\n\n${ficha}\n\n${d}${nota}`;
-  return `${ad.titulo}\n${ficha}\n\n${d}${nota}`;
+  if (c.tipo === 'portal'){ if (d.length > lim) d = d.slice(0, lim-1).replace(/\s+\S*$/,'') + '…'; return `${ad.titulo}\n\n${ficha}\n\n${d}${nota}`; }
+  const tags = c.id === 'instagram' ? hashtagsDe(ad) : '';
+  const cabeca = `${ad.titulo}\n${ficha}\n\n`, cauda = `${nota}${tags ? `\n\n${tags}` : ''}`;
+  const sobra = Math.max(0, lim - cabeca.length - cauda.length);
+  if (d.length > sobra) d = d.slice(0, Math.max(0, sobra-1)).replace(/\s+\S*$/,'') + '…';
+  return `${cabeca}${d}${cauda}`;
 }
 function channelCard(ad, c, e){
   const conf = ad.canaisConfirmados[c.id];
@@ -1722,7 +1765,10 @@ function channelCard(ad, c, e){
   return `<div class="card"><div class="row spread"><h2>${esc(c.nome)}</h2>${conf?'<span class="chip ok">Publicado</span>':'<span class="chip">Por confirmar</span>'}</div>
     <div class="preview">${esc(channelText(ad, c))}</div>
     ${(() => { const n = String(ad.descricao||'').trim().length, lim = canalLimite(c); return `<div class="hint">Descrição: ${Math.min(n, lim)} de ${lim} caracteres${n > lim ? ` (encurtada; o original tem ${n})` : ''}.</div>`; })()}
-    <div class="grid2"><button class="btn small" data-act="x-copy" data-c="${c.id}" ${dis}>Copiar texto</button><button class="btn small" data-act="x-imgs" ${dis} ${ad.fotos.length?'':'disabled'}>Descarregar imagens${(ad.decoradas||[]).length?` (+${ad.decoradas.length} decoradas)`:''}</button></div>
+    <div class="grid2"><button class="btn small" data-act="x-copy" data-c="${c.id}" ${dis}>Copiar texto</button>${c.tipo==='portal'?`<button class="btn small" data-act="x-copyf" data-c="${c.id}" data-f="titulo" ${dis}>Copiar título</button><button class="btn small" data-act="x-copyf" data-c="${c.id}" data-f="descricao" ${dis}>Copiar descrição</button><button class="btn small" data-act="x-copyf" data-c="${c.id}" data-f="campos" ${dis}>Copiar ficha</button>`:c.id==='instagram'?`<button class="btn small" data-act="x-copyf" data-c="${c.id}" data-f="hashtags" ${dis}>Copiar hashtags</button>`:''}</div>
+    <div class="hint">${c.tipo==='portal'?'O pacote traz o anúncio e a ficha em texto, os dados em CSV e todas as fotografias numeradas, inteiras e na proporção original, com resolução reduzida (até 2000 px).':c.id==='instagram'?'O pacote traz a legenda com hashtags e todas as fotografias inteiras, na proporção original, com resolução reduzida (até 1080×1350 px).':'O pacote traz o texto e todas as fotografias inteiras, na proporção original, com resolução reduzida (até 1600 px).'}</div>
+    <button class="btn small block" data-act="x-pack" data-c="${c.id}" ${dis} ${ad.fotos.length?'':'disabled'}>Descarregar pacote ${esc(c.nome)} (.zip)</button>
+    <a class="btn small block" href="${CANAL_LINK[c.id]}" target="_blank" rel="noopener noreferrer">Abrir ${esc(c.nome)}</a>
     <button class="btn ${conf?'':'primary'}" data-act="x-pub" data-c="${c.id}" ${dis}>${conf?'Publicação confirmada ✓ (anular)':'Já publiquei neste canal'}</button></div>`;
 }
 
@@ -1749,6 +1795,35 @@ async function addAudio(file){
   const r = await processAudio(file);
   if (r.ok){ ad.audio = r.audio; V.audioErr = null; touch(ad); toast('Nota de voz anexada.'); } else V.audioErr = {nome:file.name, motivo:r.motivo};
   render();
+}
+async function transcreverAudio(ad){
+  if (!ad.audio) return;
+  if (!ad.audio.data){ toast('O áudio não está disponível neste dispositivo. Volte a carregá-lo.'); return; }
+  if (!online()){ toast('Sem ligação à internet. Dite com o teclado.'); return; }
+  const MARCA = 'Transcrição da nota de voz:';
+  if (String(ad.notas||'').includes(MARCA) && !(await dialog({title:'Transcrever outra vez?', text:'As notas já têm uma transcrição. Acrescentar outra no fim?', ok:'Acrescentar', cancel:'Cancelar'}))) return;
+  const ctl = new AbortController(); let porUtilizador = false;
+  curCancel = () => { porUtilizador = true; ctl.abort(); };
+  const timer = setTimeout(() => ctl.abort(), 90000);   // RF: limite de 90 s para a transcrição
+  showLoading('A transcrever o áudio…', {cancel:true});
+  try {
+    let r, d = null;
+    try { r = await fetch('/api/transcrever', { method:'POST', headers:{'content-type':'application/json', 'authorization':'Bearer ' + tok()}, signal: ctl.signal, body: JSON.stringify({ audio: ad.audio.data, anuncio: ad.id }) }); }
+    catch(e){ hideLoading(); if (e && e.name === 'AbortError'){ toast(porUtilizador ? 'Transcrição cancelada.' : 'A transcrição demorou mais de 90 s. Tente um ficheiro mais curto.'); } else toast('Sem ligação ao servidor. Dite com o teclado.'); return; }
+    try { d = await r.json(); } catch(e){}
+    hideLoading();
+    if (!r.ok){
+      if (r.status === 401){ sessionLost(); return; }
+      const msg = r.status === 503 ? 'A transcrição não está disponível neste ambiente. Dite com o teclado.' : r.status === 413 ? ((d && d.message) || 'Áudio demasiado grande para transcrever.') : r.status === 403 ? 'O período de teste terminou. Crie uma conta para continuar.' : r.status === 429 ? ((d && d.message) || 'Limite de pedidos atingido.') : 'Não foi possível transcrever o áudio. Tente outra vez ou dite com o teclado.';
+      await dialog({title:'Transcrição indisponível', text:`<div>${esc(msg)}</div>`, ok:'Fechar'}); return;
+    }
+    refreshPerfil();
+    const texto = sanitizeNotes((d && d.texto) || '').texto.trim();   // moradas exatas ficam «[morada]»
+    if (!texto){ toast('Não foi detetada fala no áudio.'); return; }
+    ad.notas = (String(ad.notas||'').trim() ? String(ad.notas).trim() + '\n\n' : '') + MARCA + '\n' + texto;
+    ad.confNotas = null; if (ad.gerado) markEdited(ad); touch(ad); render();
+    toast('Transcrição acrescentada às notas. Reveja-a antes de gerar.');
+  } finally { clearTimeout(timer); curCancel = null; hideLoading(); }
 }
 async function gerar(){
   const ad = curAd();
@@ -1791,7 +1866,8 @@ async function runGenerate(ad){
   if (ad.regenPend){ const info = ad.regenPend; ad.regenPend = null; await gerarNova(ad, info.instrucoes, info.alvo); return; }
   showLoading('A gerar texto…');
   try {
-    const g = await aiGenerate(ad);
+    const { _alt, ...g } = await aiGenerate(ad);
+    V.titulosAlt = { id: ad.id, lista: _alt || [] };
     ad.versaoAnterior = null; Object.assign(ad, g); ad.gerado = true; ad.modoLocal = false; ad.manual = false; ad.sigGeracao = genSig(ad);
   } catch(e){
     hideLoading(); ad.erro = { passo:'Geração do anúncio', msg: errMsg(e), detalhe: e.detail }; ad.estado = 'Rascunho'; touch(ad); V.step = 2; render(); return;
@@ -1814,7 +1890,7 @@ async function gerarNova(ad, instrucoes, alvo){
   const assumidas = new Set((ad.discrepancias||[]).filter(d => d.decisao === 'descartada').map(d => d.afirmacao.toLowerCase()));
   let disc; try { disc = await aiCoherence(tmp); } catch(e){ disc = localCoherence(tmp); }
   disc.forEach(d => { if (assumidas.has(d.afirmacao.toLowerCase())) d.decisao = 'descartada'; });
-  r.nova = { titulo: g.titulo, descricao: g.descricao, discrepancias: disc, alvo: Object.assign({}, alvo), instrucoes };
+  r.nova = { titulo: g.titulo, alternativas: g._alt || [], descricao: g.descricao, discrepancias: disc, alvo: Object.assign({}, alvo), instrucoes };
   hideLoading(); V.step = 3; render();
 }
 async function regenerar(ad){
@@ -1925,6 +2001,7 @@ document.addEventListener('click', async ev => {
     case 'close-audio-err': V.audioErr = null; render(); break;
     case 'close-erro': ad.erro = null; touch(ad); render(); break;
     case 'rm-foto': ad.fotos = ad.fotos.filter(f=>f.id!==t.dataset.id); ad.confNotas = null; ad.coerenciaVerificada = false; if (ad.gerado) markEdited(ad); touch(ad); render(); break;
+    case 'transcrever': await transcreverAudio(ad); break;
     case 'rm-audio': ad.audio = null; touch(ad); render(); break;
     case 'gerar': await gerar(); break;
     case 'retry': if (ad.erro && ad.erro.passo.startsWith('Extração')) await runExtraction(ad); else await runGenerate(ad); break;
@@ -1982,9 +2059,14 @@ document.addEventListener('click', async ev => {
     case 'sv-home': { const o = $('#sv-sheet'); if (o) o.remove(); V.tab = 'list'; go('list'); break; }
     case 'sv-stay': { const o = $('#sv-sheet'); if (o) o.remove(); break; }
     case 'x-validate': { const b = exportBlockers(ad, ad.canaisSel, ad.legal); V.exp.blockers = b; if (b.length){ render(); toast('Exportação bloqueada: veja o que falta.'); } else { V.exp.stage='preview'; render(); } break; }
+    case 'tit-alt': { const l = V.titulosAlt && V.titulosAlt.id === ad.id ? V.titulosAlt.lista : []; const novo = l[Number(t.dataset.i)]; if (!novo) break;
+      const atual = ad.titulo; l[Number(t.dataset.i)] = atual; ad.titulo = novo; ad.versaoAnterior = null; if (ad.gerado) markEdited(ad); touch(ad); render(); toast('Título trocado. O anterior ficou nas sugestões.'); break; }
     case 'x-back': V.exp.stage='setup'; render(); break;
-    case 'x-copy': { const c = CANAIS.find(c=>c.id===t.dataset.c); const txt = channelText(ad, c); let ok = false; try { await navigator.clipboard.writeText(txt); ok = true; } catch(e){}
-      if (ok) toast('Texto copiado.'); else await dialog({title:'Copie o texto', text:`<div class="hint">O ambiente não permitiu copiar automaticamente. Selecione e copie:</div><textarea readonly style="width:100%;min-height:160px;margin-top:8px">${esc(txt)}</textarea>`, ok:'Fechar'}); break; }
+    case 'x-copy': { const c = CANAIS.find(c=>c.id===t.dataset.c); await copiarTexto(channelText(ad, c), 'Texto copiado.'); break; }
+    case 'x-copyf': { const c = CANAIS.find(c=>c.id===t.dataset.c), f = t.dataset.f;
+      const txt = f === 'titulo' ? String(ad.titulo||'') : f === 'descricao' ? String(ad.descricao||'').trim().slice(0, canalLimite(c)) : f === 'hashtags' ? hashtagsDe(ad) : fichaCampos(ad).map(([k,v]) => `${k}: ${v}`).join('\n');
+      await copiarTexto(txt, 'Copiado.'); break; }
+    case 'x-pack': await exportPacote(ad, CANAIS.find(c=>c.id===t.dataset.c)); break;
     case 'x-imgs': await exportImages(ad); break;
     case 'x-pdf': await exportPDF(ad); break;
     case 'x-pub': { const c = CANAIS.find(c=>c.id===t.dataset.c); if (!ad.canaisConfirmados[c.id]){ ad.canaisConfirmados[c.id] = true; ad.exportacoes.push({data:nowISO(), canal:c.nome, resultado:'Publicação confirmada pelo agente'}); ad.estado = estadoAposCanais(ad); ad.jaPublicado = true; touch(ad); toast(`${c.nome}: publicação registada.`); }
@@ -2128,6 +2210,54 @@ async function exportImages(ad){
   const z = new JSZip(); ad.fotos.forEach((f,i) => z.file(`foto-${String(i+1).padStart(2,'0')}.jpg`, f.data.split(',')[1], {base64:true}));
   (ad.decoradas||[]).forEach((d,i) => z.file(`imagem-decorada-virtualmente-${String(i+1).padStart(2,'0')}.jpg`, d.data.split(',')[1], {base64:true}));
   const blob = await z.generateAsync({type:'blob'}); const ok = await saveFile('propsell-fotografias.zip', blob); if (ok) toast('Imagens guardadas.');
+}
+async function copiarTexto(txt, msg){
+  let ok = false; try { await navigator.clipboard.writeText(txt); ok = true; } catch(e){}
+  if (ok) toast(msg); else await dialog({title:'Copie o texto', text:`<div class="hint">O ambiente não permitiu copiar automaticamente. Selecione e copie:</div><textarea readonly style="width:100%;min-height:160px;margin-top:8px">${esc(txt)}</textarea>`, ok:'Fechar'});
+}
+// Perfis de imagem por canal: a foto sai INTEIRA, com o aspeto e a proporção originais, só com menor resolução (cabe na «caixa», nunca é ampliada).
+const PERFIS_IMG = {
+  idealista:  [{pasta:'fotos', caixa:[2000,2000], nota:'foto inteira, proporção original, lado maior até 2000 px'}],
+  imovirtual: [{pasta:'fotos', caixa:[2000,2000], nota:'foto inteira, proporção original, lado maior até 2000 px'}],
+  instagram:  [{pasta:'fotos', caixa:[1080,1350], nota:'foto inteira, proporção original, até 1080 px de largura e 1350 de altura'}],
+  facebook:   [{pasta:'fotos', caixa:[1600,1600], nota:'foto inteira, proporção original, lado maior até 1600 px'}]
+};
+async function reenquadrar(dataUrl, perfil){
+  const im = await loadImage(dataUrl), iw = im.naturalWidth, ih = im.naturalHeight;
+  const k = Math.min(1, perfil.caixa[0]/iw, perfil.caixa[1]/ih), W = Math.max(1, Math.round(iw*k)), H = Math.max(1, Math.round(ih*k));
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const x = cv.getContext('2d'); x.imageSmoothingQuality = 'high';
+  x.drawImage(im, 0, 0, W, H);
+  return cv.toDataURL('image/jpeg', 0.9).split(',')[1];
+}
+const csvCel = v => `"${String(v ?? '').replace(/"/g,'""')}"`;
+function leiaMe(ad, c){
+  const p = c.tipo === 'portal'
+    ? ['1. Abra o '+c.nome+' e inicie a criação de um novo anúncio.', '2. Preencha os campos com o conteúdo de campos.txt (ou dados.csv). Cole o título e a descrição de anuncio.txt.', '3. Carregue as fotografias da pasta fotos/ pela ordem dos números (a 01 é a capa).', '4. Publique no portal e, na PropSell, carregue em «Já publiquei neste canal».']
+    : c.id === 'instagram'
+    ? ['1. No Instagram, crie uma nova publicação e escolha as imagens da pasta fotos/.', '2. Cole a legenda de legenda.txt (já inclui as hashtags e cabe no limite).', '3. Publique e, na PropSell, carregue em «Já publiquei neste canal».']
+    : ['1. No Facebook, crie uma nova publicação e escolha as imagens da pasta fotos/.', '2. Cole o texto de anuncio.txt.', '3. Publique e, na PropSell, carregue em «Já publiquei neste canal».'];
+  const formatos = (PERFIS_IMG[c.id]||[]).map(f => `- ${f.pasta}/: ${f.nota}`).join('\n');
+  const dec = (ad.decoradas||[]).length ? '\nAs imagens «decorada-virtualmente» têm a etiqueta «Imagem decorada virtualmente». Não a retire.\n' : '';
+  return `PropSell · pacote para ${c.nome}\nReferência ${adRef(ad)}\n\n${p.join('\n')}\n\nImagens (inteiras, sem cortes e com a proporção original, só com menos resolução):\n${formatos}\n${dec}\nGerado pela PropSell. Conteúdo revisto pelo agente.\n`;
+}
+async function exportPacote(ad, c){
+  if (!window.JSZip){ toast('A biblioteca de ficheiros não carregou. Verifique a ligação.'); return; }
+  toast('A preparar o pacote…');
+  const z = new JSZip(), portal = c.tipo === 'portal', ig = c.id === 'instagram';
+  z.file('LEIA-ME.txt', leiaMe(ad, c));
+  z.file(ig ? 'legenda.txt' : 'anuncio.txt', channelText(ad, c));
+  if (ig) z.file('hashtags.txt', hashtagsDe(ad));
+  if (portal){
+    const campos = fichaCampos(ad);
+    z.file('campos.txt', campos.map(([k,v]) => `${k}: ${v}`).join('\n') + '\n');
+    z.file('dados.csv', '﻿' + campos.map(([k]) => csvCel(k)).join(';') + '\n' + campos.map(([,v]) => csvCel(v)).join(';') + '\n');
+  }
+  const todas = [...ad.fotos.map((f,i) => ({d:f.data, n:String(i+1).padStart(2,'0')})), ...(ad.decoradas||[]).map((d,i) => ({d:d.data, n:`decorada-virtualmente-${String(i+1).padStart(2,'0')}`}))];
+  try { for (const perfil of (PERFIS_IMG[c.id] || [{pasta:'fotos', caixa:[1600,1600]}])) for (const f of todas) z.file(`${perfil.pasta}/${f.n}.jpg`, await reenquadrar(f.d, perfil), {base64:true}); }
+  catch(e){ toast('Não foi possível preparar uma das imagens.'); return; }
+  const blob = await z.generateAsync({type:'blob'});
+  const ok = await saveFile(`propsell-${c.id}-${adRef(ad)}.zip`, blob);
+  if (ok){ ad.exportacoes.push({data:nowISO(), canal:c.nome + ' (pacote)', resultado:'Pacote preparado e descarregado'}); touch(ad); toast(`Pacote ${c.nome} guardado.`); render(); }
 }
 async function exportPDF(ad){
   if (!window.jspdf){ toast('A biblioteca de PDF não carregou. Verifique a ligação.'); return; }
