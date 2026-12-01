@@ -654,6 +654,15 @@ function exportBlockers(ad, canaisSel, legal){
     if (!(parseArea(ad.area) > 0)) b.push('Em falta: área.');
     if (!String(ad.localizacao||'').trim()) b.push('Em falta: localização.');
     if (!String(legal?.certificado||'').trim()) b.push('Em falta: certificado energético.');
+    if (!legal?.simulado){
+      if (!String(legal?.numCert||'').trim()) b.push('Em falta: número do certificado energético (consta do PDF do certificado).');
+      const dc = legal?.dataCert ? new Date(legal.dataCert) : null;
+      if (!dc || isNaN(dc)) b.push('Em falta: data de emissão do certificado.');
+      else { const hoje = new Date(), lim = new Date(dc); lim.setFullYear(lim.getFullYear()+10);
+        if (dc > hoje) b.push('A data de emissão do certificado não pode estar no futuro.');
+        else if (lim < hoje) b.push('Certificado caducado: tem mais de 10 anos (validade para habitação).'); }
+      if (!legal?.declaro) b.push('Confirme a declaração de responsabilidade pelos dados legais.');
+    }
     if (!legal?.isento && !String(legal?.licenca||'').trim()) b.push('Em falta: licença de utilização (ou marque «isento»).');
   }
   if ((temPortal || temRede) && ad.fotos.length < 1) b.push('Em falta: pelo menos uma fotografia válida.');
@@ -876,7 +885,7 @@ function adShort(a){ const zona = String(a.localizacao || '').split(',')[0].trim
 function newAd(){
   return { id: uid(), criado: nowISO(), atualizado: nowISO(), tipologia:'', localizacao:'', area:'', notas:'', audio:null, fotos:[], caracteristicas:[], ocultas:0,
     titulo:'', descricao:'', preco:'', precoNota:'', revisado:false, discrepancias:[], coerenciaVerificada:null, estado:'Rascunho', jaPublicado:false,
-    gerado:false, confNotas:null, decoradas:[], stagingTentativas:0, fila:false, modoLocal:false, erro:null, exportacoes:[], canaisConfirmados:{}, legal:{certificado:'', licenca:'', isento:false}, canaisSel:[] };
+    gerado:false, confNotas:null, decoradas:[], stagingTentativas:0, fila:false, modoLocal:false, erro:null, exportacoes:[], canaisConfirmados:{}, legal:{certificado:'', licenca:'', isento:false, numCert:'', dataCert:'', declaro:false, simulado:false}, canaisSel:[] };
 }
 function touch(ad){ ad.atualizado = nowISO(); S.dirty[ad.id] = 1; saveSoon(); schedulePush(); }
 function dropAd(id){ S.ads = S.ads.filter(a => a.id !== id); delete S.dirty[id]; if (!S.delQ.includes(id)) S.delQ.push(id); saveSoon(); schedulePush(0); }
@@ -1038,7 +1047,7 @@ Responde apenas com JSON: {"titulo":"...","titulos_alternativos":["...","..."],"
   });
 }
 // A IA às vezes lista como «discrepância» algo que ela própria diz estar suportado (ou que o pedido mandou ignorar). Descarta-se: não é uma decisão para o agente.
-const discRuido = d => /\b(est[aá]|é|são|foi|foram)\s+(devidamente\s+)?suportad[oa]s?\b|suportad[oa]s?\s+pelas?\s+caracter|devem?\s+ser\s+ignorad|ignorad[oa]s?\s+(conforme|segundo|de acordo)|n[aã]o\s+(é|há|existe)\s+(uma\s+)?discrep|sem\s+discrep/i.test(String(d.motivo||''));
+const discRuido = d => /\b(est[aá]|é|são|foi|foram)\s+(devidamente\s+)?suportad[oa]s?\b|suportad[oa]s?\s+pelas?\s+caracter|devem?\s+ser\s+ignorad|ignorad[oa]s?\s+(conforme|segundo|de acordo)|n[aã]o\s+(é|há|existe)\s+(uma\s+)?discrep|sem\s+discrep|(notas|texto|descri[cç][aã]o|agente)[^.]{0,60}\bn[aã]o\s+(as?|os?)?\s*(refer|mencion|inclu|cont[eê]m|falam|consta)/i.test(String(d.motivo||''));
 const normAf = x => String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
 // Ao conferir de novo, o que o agente já decidiu não volta a ser perguntado (mesma afirmação, ou uma contida na outra).
 function herdarDecisoes(novas, antigas){
@@ -1057,7 +1066,9 @@ Se tudo estiver suportado, devolve lista vazia. Responde apenas com JSON: {"disc
     const j = await askJSON(s, signal, prompt);
     if (!j || !Array.isArray(j.discrepancias)) throw new AIError('invalida', 'Formato inesperado.');
     const texto = `${ad.titulo}\n${ad.descricao}`.toLowerCase(), notas = String(ad.notas||'').toLowerCase();
-    return j.discrepancias.filter(d => d && d.afirmacao && !discRuido(d)).map(d => {
+    const corpo = normAf(`${ad.notas||''} ${ad.titulo||''} ${ad.descricao||''}`);
+    const doAgente = d => { const t = normAf(d.afirmacao).split(' ').filter(w => w.length > 3); return !t.length || t.some(w => corpo.includes(w.slice(0, Math.max(4, w.length - 2)))); };   // se nenhuma palavra da afirmação consta do texto do agente, não é afirmação dele
+    return j.discrepancias.filter(d => d && d.afirmacao && !discRuido(d) && doAgente(d)).map(d => {
       const tt = d.trecho_texto || d.trecho || '', tn = d.trecho_notas || '';
       return { id: uid(), afirmacao: String(d.afirmacao), motivo: String(d.motivo||''),
         trecho: tt && texto.includes(String(tt).toLowerCase()) ? String(tt) : '',
@@ -1723,7 +1734,12 @@ function screenExport(){
     <div class="card"><h2>Dados legais (portais)</h2>
       <div class="field"><label for="x-cert">Certificado energético</label><select id="x-cert" data-legal="certificado"><option value="">Selecione…</option>${['A+','A','B','B-','C','D','E','F'].map(c=>`<option ${ad.legal.certificado===c?'selected':''}>${c}</option>`).join('')}</select></div>
       <div class="field"><label for="x-lic">Licença de utilização</label><input id="x-lic" type="text" data-legal="licenca" value="${esc(ad.legal.licenca)}" placeholder="N.º da licença" ${ad.legal.isento?'disabled':''}></div>
-      <label class="checkline"><input type="checkbox" data-legal-check="isento" ${ad.legal.isento?'checked':''}> Isento (tenho certidão de isenção)</label></div>
+      <div class="field"><label for="x-nc">N.º do certificado (SCE)</label><input id="x-nc" type="text" data-legal="numCert" value="${esc(ad.legal.numCert||'')}" placeholder="Consta no PDF do certificado" ${ad.legal.simulado?'disabled':''}></div>
+      <div class="field"><label for="x-dc">Data de emissão</label><input id="x-dc" type="date" data-legal="dataCert" value="${esc(ad.legal.dataCert||'')}" ${ad.legal.simulado?'disabled':''}><div class="hint">Validade de 10 anos para habitação. Pode confirmar o certificado na pesquisa pública do Portal SCE (ADENE).</div></div>
+      <label class="checkline"><input type="checkbox" data-legal-check="isento" ${ad.legal.isento?'checked':''}> Isento (tenho certidão de isenção)</label>
+      <label class="checkline"><input type="checkbox" data-legal-check="declaro" ${ad.legal.declaro?'checked':''} ${ad.legal.simulado?'disabled':''}> Declaro, sob minha responsabilidade, que estes dados são verdadeiros e correspondem aos documentos do imóvel.</label>
+      <label class="checkline"><input type="checkbox" data-legal-check="simulado" ${ad.legal.simulado?'checked':''}> Modo de simulação (demonstração): preenche dados fictícios e marca o anúncio como «SIMULADO»</label>
+      ${ad.legal.simulado?'<div class="banner info">Dados legais simulados. Não têm validade legal e ficam identificados como «SIMULADO» no texto exportado e no PDF.</div>':''}</div>
     ${e.blockers && e.blockers.length ? `<div class="banner bad" role="alert"><div><strong>Exportação bloqueada</strong><ul style="margin:6px 0 0;padding-left:18px">${e.blockers.map(b=>`<li>${esc(b)}</li>`).join('')}</ul></div></div>`:''}
     <button class="btn primary block" data-act="x-validate">Validar e pré-visualizar</button>`;
   } else {
@@ -1748,7 +1764,7 @@ function fichaCampos(ad){
   const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : '';
   const l = ad.legal || {};
   const f = [['Título', ad.titulo], ['Tipologia', ad.tipologia], ['Área (m²)', parseArea(ad.area).toLocaleString('pt-PT')], ['Preço', preco], ['Localização', ad.localizacao],
-    ['Certificado energético', l.certificado], ['Licença de utilização', l.isento ? 'Isento (certidão de isenção)' : l.licenca]];
+    ['Certificado energético', l.certificado], ['N.º do certificado', l.simulado ? '' : l.numCert], ['Data de emissão do certificado', l.simulado ? '' : l.dataCert], ['Licença de utilização', l.isento ? 'Isento (certidão de isenção)' : l.licenca], ['Origem dos dados legais', l.simulado ? 'SIMULADO (demonstração, sem validade legal)' : (l.certificado ? 'Declarado pelo agente' : '')]];
   const fe = (typeof approved === 'function' ? approved(ad) : []).map(c => c.nome);
   if (fe.length) f.push(['Características', fe.join(', ')]);
   return f.filter(x => String(x[1]||'').trim());
@@ -2110,7 +2126,10 @@ document.addEventListener('change', async ev => {
   else if (t.id === 'x-confirm'){ V.exp.confirmado = t.checked; render(); }
   else if (t.dataset.canal){ const ad = curAd(); const id = t.dataset.canal; ad.canaisSel = t.checked ? [...new Set([...ad.canaisSel, id])] : ad.canaisSel.filter(x=>x!==id); touch(ad); }
   else if (t.dataset.legal){ const ad = curAd(); ad.legal[t.dataset.legal] = t.value; touch(ad); }
-  else if (t.dataset.legalCheck){ const ad = curAd(); ad.legal.isento = t.checked; touch(ad); render(); }
+  else if (t.dataset.legalCheck){ const ad = curAd(), k = t.dataset.legalCheck; ad.legal[k] = t.checked;
+    if (k === 'simulado' && t.checked){ Object.assign(ad.legal, {certificado:'C', licenca:'SIMULADO-0000/2020', isento:false, numCert:'', dataCert:'', declaro:false}); }
+    if (k === 'simulado' && !t.checked){ Object.assign(ad.legal, {certificado:'', licenca:'', numCert:'', dataCert:'', declaro:false}); }
+    touch(ad); render(); }
 });
 document.addEventListener('input', ev => {
   const t = ev.target; if (t.dataset && t.dataset.stg === 'extra'){ V.stg.extra = t.value; return; }
@@ -2270,20 +2289,69 @@ async function exportPacote(ad, c){
 }
 async function exportPDF(ad){
   if (!window.jspdf){ toast('A biblioteca de PDF não carregou. Verifique a ligação.'); return; }
-  const { jsPDF } = window.jspdf; const doc = new jsPDF({unit:'mm', format:'a4'}); const W = 210, M = 16; let y = M;
-  const P = x => String(x ?? '').replace(/[\u00A0\u202F]/g,' ').replace(/[—–]/g,'-').replace(/…/g,'...').replace(/[“”«»]/g,'"').replace(/[‘’]/g,"'").replace(/€/g,'EUR');
-  const need = h => { if (y + h > 285){ doc.addPage(); y = M; } };
-  doc.setFont('helvetica','bold'); doc.setFontSize(18); const tl = doc.splitTextToSize(P(ad.titulo), W-2*M); doc.text(tl, M, y+6); y += tl.length*8 + 4;
-  doc.setFont('helvetica','normal'); doc.setFontSize(11);
-  const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : '';
-  doc.text(P(`${ad.tipologia} · ${parseArea(ad.area).toLocaleString('pt-PT')} m²${ad.localizacao?` · ${ad.localizacao}`:''}${preco?` · ${preco}`:''}`), M, y); y += 8;
-  const dl = doc.splitTextToSize(P(ad.descricao), W-2*M); dl.forEach(line => { need(6); doc.text(line, M, y); y += 5.5; }); y += 4;
-  const fe = approved(ad).map(c=>c.nome); if (fe.length){ need(12); doc.setFont('helvetica','bold'); doc.text('Características', M, y); y += 6; doc.setFont('helvetica','normal'); doc.splitTextToSize(P(fe.join(', ')), W-2*M).forEach(l=>{ need(6); doc.text(l, M, y); y += 5.5; }); y += 4; }
-  for (const f of ad.fotos){ const w = W-2*M, h = w * (f.h/f.w); const hh = Math.min(h, 120); need(hh+6); try { doc.addImage(f.data, 'JPEG', M, y, hh===h ? w : hh*(f.w/f.h), hh); } catch(e){} y += hh + 6; }
-  for (const d of (ad.decoradas||[])){ const im = await loadImage(d.data); const w = W-2*M, h = w * (im.naturalHeight/im.naturalWidth); const hh = Math.min(h, 120); need(hh+12); doc.setFontSize(9); doc.text(P('Imagem decorada virtualmente'), M, y+3); y += 6; try { doc.addImage(d.data, 'JPEG', M, y, hh===h ? w : hh*(im.naturalWidth/im.naturalHeight), hh); } catch(e){} y += hh + 6; }
-  doc.setFontSize(8); doc.text(P('Gerado pela PropSell. Conteúdo revisto pelo agente.'), M, 292);
+  const { jsPDF } = window.jspdf; const doc = new jsPDF({unit:'mm', format:'a4'}); const W = 210, H = 297, M = 14;
+  const P = x => String(x ?? '').replace(/[  ]/g,' ').replace(/[—–]/g,'-').replace(/…/g,'...').replace(/[“”«»]/g,'"').replace(/[‘’]/g,"'").replace(/€/g,'EUR');
+  const NAVY = [14,29,51], GOLD = [200,169,106], INK = [34,40,49], MUTE = [110,118,128], LINE = [225,228,232];
+  const COR = {'A+':[10,125,59],'A':[30,158,70],'B':[122,185,41],'B-':[183,198,31],'C':[242,210,27],'D':[242,163,27],'E':[234,106,27],'F':[217,53,43]};
+  const fill = c => doc.setFillColor(c[0],c[1],c[2]), ink = c => doc.setTextColor(c[0],c[1],c[2]);
+  // recorte «cover» para a proporção da caixa (só para o desenho do dossiê; os ficheiros originais não são alterados)
+  const cover = async (src, w, h) => { const im = await loadImage(src); const k = 6; const cw = Math.round(w*k), ch = Math.round(h*k); const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch; const g = cv.getContext('2d'); const s = Math.max(cw/im.naturalWidth, ch/im.naturalHeight); const dw = im.naturalWidth*s, dh = im.naturalHeight*s; g.drawImage(im, (cw-dw)/2, (ch-dh)/2, dw, dh); return cv.toDataURL('image/jpeg', 0.85); };
+  // cabeçalho
+  fill(NAVY); doc.rect(0,0,W,14,'F'); fill(GOLD); doc.rect(0,14,W,1,'F');
+  doc.setFont('helvetica','bold'); doc.setFontSize(13); ink([255,255,255]); doc.text('PropSell', M, 9.2);
+  doc.setFont('helvetica','normal'); doc.setFontSize(8.5); ink(GOLD); doc.text(P(`FICHA DO IMOVEL  ·  REF. ${adRef(ad)}`), W-M, 9, {align:'right'});
+  // fotografia principal
+  const fotos = (ad.fotos||[]).filter(f => f.data);
+  const extras = [...fotos.slice(1).map(f => ({d:f.data, dec:false})), ...(ad.decoradas||[]).map(d => ({d:d.data, dec:true}))].slice(0,4);
+  let y = 15;
+  // altura da fotografia principal: ocupa o que o texto não precisar (entre 80 e 125 mm)
+  const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : ''; const pw = preco ? 52 : 0;
+  const THUMB_H = extras.length ? 36 : 0, FOOT = 16;
+  doc.setFont('helvetica','bold'); doc.setFontSize(17); const tl = doc.splitTextToSize(P(ad.titulo), W-2*M-pw-4).slice(0,2);
+  const fe = approved(ad).map(c=>c.nome); const carac = fe.join('  ·  ');
+  doc.setFont('helvetica','normal'); doc.setFontSize(8.5); const caracH = () => { if (!carac) return 0; doc.setFont('helvetica','normal'); doc.setFontSize(8.5); return 5 + doc.splitTextToSize(P(carac), W-2*M).length*4; };
+  doc.setFontSize(10.5); const descH0 = doc.splitTextToSize(P(ad.descricao||'').trim(), W-2*M).length*10.5*0.42 + 6;
+  const abaixo = 9 + tl.length*7 - 1 + 5 + 5 + 19 + descH0 + caracH() + 3;
+  const livre = H - FOOT - 2 - (extras.length ? THUMB_H + 8 : 0) - 15 - abaixo;
+  const HERO_H = Math.max(80, Math.min(125, Math.round(livre)));
+  if (fotos[0]){ try { doc.addImage(await cover(fotos[0].data, W, HERO_H), 'JPEG', 0, y, W, HERO_H); } catch(e){} }
+  else { fill(LINE); doc.rect(0,y,W,HERO_H,'F'); }
+  y += HERO_H;
+  // título, localização e preço
+  y += 9; doc.setFont('helvetica','bold'); doc.setFontSize(17); ink(NAVY);
+  doc.text(tl, M, y); const th = tl.length*7;
+  if (preco){ doc.setFontSize(19); ink(NAVY); doc.text(P(preco), W-M, y, {align:'right'}); }
+  y += th - 1; doc.setFont('helvetica','normal'); doc.setFontSize(9.5); ink(MUTE); doc.text(P(ad.localizacao||''), M, y); y += 5;
+  fill(GOLD); doc.rect(M, y, 18, 0.9, 'F'); y += 5;
+  // factos-chave
+  const area = parseArea(ad.area); const cert = ad.legal?.certificado || '';
+  const factos = [['TIPOLOGIA', ad.tipologia||'-'], ['AREA', area ? `${area.toLocaleString('pt-PT')} m2` : '-'], ['PRECO / m2', preco && area ? fmtEUR(Math.round(parseArea(ad.preco)/area)) : '-']];
+  const bw = cert ? (W-2*M-3*3)/4 : (W-2*M-2*3)/3;
+  factos.forEach((f,i) => { const x = M + i*(bw+3); fill([244,246,248]); doc.roundedRect(x, y, bw, 14, 1.5, 1.5, 'F'); doc.setFont('helvetica','normal'); doc.setFontSize(6.5); ink(MUTE); doc.text(f[0], x+3, y+4.6); doc.setFont('helvetica','bold'); doc.setFontSize(11.5); ink(NAVY); doc.text(P(f[1]), x+3, y+10.8); });
+  if (cert){ const x = M + 3*(bw+3); const c = COR[cert] || MUTE; fill(c); doc.roundedRect(x, y, bw, 14, 1.5, 1.5, 'F'); doc.setFont('helvetica','normal'); doc.setFontSize(6.5); ink(cert==='C'||cert==='B-'||cert==='D' ? NAVY : [255,255,255]); doc.text('CLASSE ENERGETICA', x+3, y+4.6); doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.text(P(cert), x+3, y+11); }
+  y += 19;
+  // zona inferior reservada: miniaturas + rodapé
+  const limite = H - FOOT - (extras.length ? THUMB_H + 8 : 0) - 2;
+  // características
+  // descrição: reduz o corpo até caber; se ainda não couber, corta na última frase inteira
+  let fs = 10.5, lines, lh, txt = P(ad.descricao || '').trim();
+  const disp = () => limite - y - caracH() - 3;
+  const medir = () => { doc.setFont('helvetica','normal'); doc.setFontSize(fs); lh = fs*0.42; lines = doc.splitTextToSize(txt, W-2*M); };
+  medir(); while (lines.length*lh > disp() && fs > 8.5){ fs -= 0.5; medir(); }
+  if (lines.length*lh > disp()){ const max = Math.max(1, Math.floor(disp()/lh)); let cut = lines.slice(0,max).join(' '); const p = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? ')); if (p > cut.length*0.5) cut = cut.slice(0,p+1); else cut = cut.replace(/[\s,;:]+\S*$/,'') + '...'; txt = cut; medir(); }
+  doc.setFont('helvetica','normal'); doc.setFontSize(fs); ink(INK); doc.text(lines, M, y+3.5); y += lines.length*lh + 6;
+  if (carac){ doc.setFont('helvetica','bold'); doc.setFontSize(7.5); ink(NAVY); doc.text('CARACTERISTICAS', M, y); doc.setFont('helvetica','normal'); doc.setFontSize(8.5); ink(INK); doc.text(doc.splitTextToSize(P(carac), W-2*M), M, y+4.2); }
+  // miniaturas
+  if (extras.length){ const ty = H - FOOT - THUMB_H - 2, g = 3, tw = (W-2*M-(extras.length-1)*g)/extras.length;
+    for (let i=0;i<extras.length;i++){ const x = M + i*(tw+g); try { doc.addImage(await cover(extras[i].d, tw, THUMB_H), 'JPEG', x, ty, tw, THUMB_H); } catch(e){}
+      if (extras[i].dec){ fill(NAVY); doc.rect(x, ty+THUMB_H-6, tw, 6, 'F'); doc.setFont('helvetica','normal'); doc.setFontSize(6.5); ink([255,255,255]); doc.text(P('Imagem decorada virtualmente'), x+2, ty+THUMB_H-2); } } }
+  // rodapé
+  fill(NAVY); doc.rect(0,H-FOOT,W,FOOT,'F'); fill(GOLD); doc.rect(0,H-FOOT,W,0.7,'F');
+  const l = ad.legal || {}; const partes = [l.simulado ? 'SIMULADO (demonstracao, sem validade legal)' : '', cert ? `Certificado energetico: classe ${cert}${l.numCert ? ' n. '+l.numCert : ''}` : '', l.isento ? 'Licenca de utilizacao: isento' : (l.licenca ? `Licenca de utilizacao n. ${l.licenca}` : '')].filter(Boolean);
+  doc.setFont('helvetica','normal'); doc.setFontSize(7.5); ink([255,255,255]); doc.text(P(partes.join('   |   ') || 'Dados legais por indicar'), M, H-8.8);
+  ink(GOLD); doc.setFontSize(6.8); doc.text(P('Gerado pela PropSell. Conteúdo revisto pelo agente. '+(ad.legal?.simulado ? 'Dados legais simulados.' : 'Dados legais declarados pelo agente.')), M, H-4.2);
   const ok = await saveFile(`propsell-${(ad.tipologia||'anuncio').toLowerCase()}.pdf`, doc.output('arraybuffer'));
-  if (ok){ ad.exportacoes.push({data:nowISO(), canal:'PDF (dossiê comercial)', resultado:'PDF gerado e guardado'}); V.exp.pdfOk = true; touch(ad); toast('PDF guardado. O estado do anúncio não muda.'); render(); }
+  if (ok){ ad.exportacoes.push({data:nowISO(), canal:'PDF (dossiê comercial)', resultado:'PDF gerado e guardado (1 página)'}); V.exp.pdfOk = true; touch(ad); toast('PDF guardado. O estado do anúncio não muda.'); render(); }
 }
 
 /* ---------- Verificação CA01–CA13 ---------- */
