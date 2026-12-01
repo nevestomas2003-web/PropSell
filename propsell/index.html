@@ -1496,7 +1496,7 @@ function step1(ad){
     <input id="in-cam" class="sr" type="file" accept="image/*" capture="environment">
     <input id="in-gal" class="sr" type="file" accept="image/*,.jpg,.jpeg,.png,.heic,.gif" multiple>
     ${errorsPanel()}
-    <div class="pgrid">${ad.fotos.map((f,i)=>`<div class="thumb"><img src="${f.data}" alt="${esc(f.nome)}">${i===0?'<span class="cover-tag">Capa</span>':''}<button data-act="rm-foto" data-id="${f.id}" aria-label="Remover ${esc(f.nome)}">×</button></div>`).join('')}${ad.fotos.length<MAX_FOTOS?`<label class="add" for="in-gal">${ICON.plus}Adicionar</label>`:''}</div>
+    <div class="pgrid">${ad.fotos.map((f,i)=>`<div class="thumb"><img src="${f.data}" alt="${esc(f.nome)}">${i===0?'<span class="cover-tag">Capa</span>':''}<button data-act="rm-foto" data-id="${f.id}" aria-label="Remover ${esc(f.nome)}">×</button></div>`).join('')}</div>
     <div class="hint">Até ${MAX_FOTOS} fotografias em JPEG ou PNG (HEIC, se o telemóvel o permitir), com pelo menos 800×600 px. Qualquer tamanho é aceite, porque são reduzidas automaticamente. Evite fotografar pessoas: os rostos não são desfocados nesta versão.</div>
   </div>
   <div class="card">
