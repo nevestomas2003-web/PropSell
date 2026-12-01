@@ -1589,7 +1589,7 @@ function discCards(ad){
   return (ad.discrepancias||[]).map(d => d.campo ? `<div class="disc ${d.decisao?'done':''}">
     <div class="row spread"><strong>${esc(d.afirmacao)}</strong>${d.decisao?`<span class="chip ${d.decisao==='descartada'?'warn':'ok'}">${d.decisao==='alterada'?'Campo corrigido':'Mantido o formulário'}</span>`:'<span class="chip warn">Por resolver</span>'}</div>
     <div class="hint">${esc(d.motivo)}</div>
-    ${d.decisao?`<div class="row"><button class="btn small" data-act="d-reopen" data-id="${d.id}">Alterar decisão</button></div>`:`<div class="row"><button class="btn small" data-act="d-campo-manter" data-id="${d.id}">Manter ${esc(d.campo==='area'?d.valorCampo+' m²':d.valorCampo)}</button><button class="btn small primary" data-act="d-campo-corrigir" data-id="${d.id}">Corrigir para ${esc(d.campo==='area'?d.valorNotas+' m²':d.valorNotas)}</button></div>`}
+    ${d.decisao?`<div class="row"><button class="btn small" data-act="d-reopen" data-id="${d.id}">Alterar decisão</button></div>`:`<div class="row"><button class="btn small" data-act="d-campo-manter" data-id="${d.id}">Manter ${esc(d.campo==='area'?d.valorCampo+' m²':d.valorCampo)}</button><button class="btn small primary" data-act="d-campo-ir" data-id="${d.id}">Ir corrigir o campo</button></div>`}
   </div>` : `<div class="disc ${d.decisao?'done':''}">
     <div class="row spread"><strong>${esc(d.afirmacao)}</strong>${d.decisao?`<span class="chip ${d.decisao==='descartada'?'warn':'ok'}">${d.decisao==='mantida'?'Alterações mantidas':d.decisao==='alterada'?'Alterada por si':'Descartada (assumida por si)'}</span>`:'<span class="chip warn">Por resolver</span>'}</div>
     <div class="hint">${esc(d.motivo)}</div>
@@ -1647,8 +1647,23 @@ function refreshRegen(){
     ${!r.nova && r.descartada ? '<div class="banner info"><div>Nova versão descartada.</div><button class="x" data-act="rg-undo">Desfazer</button></div>' : ''}
     ${!r.nova && ad.versaoAnterior ? '<div class="banner ok"><div>Nova versão aceite.</div><button class="x" data-act="rg-repor">Repor versão anterior</button></div>' : ''}</div>`;
 }
+// Mantém os avisos «campo vs notas» em dia: desaparecem assim que o agente corrige o campo ou as notas, e surgem se passar a haver conflito.
+function syncConflitos(ad){
+  if (!ad.gerado) return;
+  const atuais = conflitosDados(ad), antes = (ad.discrepancias||[]).length;
+  const resto = (ad.discrepancias||[]).filter(d => !d.campo || atuais.some(a => a.afirmacao === d.afirmacao));
+  const novos = atuais.filter(a => !resto.some(d => d.campo && d.afirmacao === a.afirmacao));
+  const mudou = resto.length !== antes || novos.length > 0;
+  if (!mudou) return;
+  const assumidas = new Set((ad.discrepancias||[]).filter(d => d.campo && d.decisao === 'descartada').map(d => d.afirmacao));
+  novos.forEach(d => { if (assumidas.has(d.afirmacao)) d.decisao = 'descartada'; });
+  ad.discrepancias = [...novos, ...resto];
+  if (ad.estado !== 'Publicado') ad.estado = computeEstado(ad);
+  touch(ad);
+}
 function refreshStep3(){
   const ad = curAd(); if (!ad) return;
+  syncConflitos(ad);
   const coh = coherenceOf(ad);
   const exp = ad.exportacoes.length ? `<div class="card"><h2>Histórico de exportações</h2>${ad.exportacoes.slice().reverse().map(x=>`<div class="log"><strong>${esc(x.canal)}</strong><span>${fmtDate(x.data)} · ${esc(x.resultado)}</span></div>`).join('')}</div>` : '';
   const discs = discCards(ad);
@@ -2073,7 +2088,7 @@ document.addEventListener('click', async ev => {
     case 'to-proposta': await conferirEGerar(ad); break;
     case 'conf-run': ad.confNotas = null; await conferirNotas(ad); render(); break;
     case 'd-campo-manter': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); d.decisao = 'descartada'; discChanged(ad); break; }
-    case 'd-campo-corrigir': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); ad[d.campo] = d.valorNotas; d.decisao = 'alterada'; discChanged(ad); toast('Campo corrigido. Se o título ou a descrição mencionam o valor antigo, edite-os ou gere de novo.'); break; }
+    case 'd-campo-ir': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); V.step = 1; render(); const el = $(d.campo === 'area' ? '#f-area' : '#f-tip'); if (el){ el.scrollIntoView({block:'center'}); el.focus(); } toast(`Corrija o campo ${d.campo === 'area' ? 'Área' : 'Tipologia'} (ou as notas) e volte à proposta. Se o título ou a descrição mencionam o valor antigo, edite-os.`); break; }
     case 'd-keep': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); applyDisc(ad, d, d.sugestao); d.decisao='mantida'; discChanged(ad); break; }
     case 'd-drop': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id);
       const ok = await dialog({ title:'Descartar o aviso?', text:`<div>A afirmação <strong>«${esc(d.afirmacao||'')}»</strong> <u>não tem suporte nas fotografias</u>. Se descartar, ela fica no anúncio e a responsabilidade passa a ser sua.</div><div class="hint">Pode mudar de ideias em «Alterar decisão».</div>`, ok:'Descartar e assumir', cancel:'Voltar', danger:true });
@@ -2315,6 +2330,27 @@ async function exportPacote(ad, c){
   const ok = await saveFile(`propsell-${c.id}-${adRef(ad)}.zip`, blob);
   if (ok){ ad.exportacoes.push({data:nowISO(), canal:c.nome + ' (pacote)', resultado:'Pacote preparado e descarregado'}); touch(ad); toast(`Pacote ${c.nome} guardado.`); render(); }
 }
+// Escolhe a melhor fotografia para a capa: nitidez, exposição, contraste, cor, resolução e orientação horizontal (sem IA, no dispositivo).
+async function pontuarFotos(fotos){
+  const res = [];
+  for (const f of fotos){
+    try {
+      const im = await loadImage(f.data); const k = Math.min(1, 320 / Math.max(im.naturalWidth, im.naturalHeight));
+      const w = Math.max(8, Math.round(im.naturalWidth*k)), h = Math.max(8, Math.round(im.naturalHeight*k));
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d', {willReadFrequently:true}); g.drawImage(im, 0, 0, w, h);
+      const d = g.getImageData(0, 0, w, h).data, n = w*h, L = new Float32Array(n); let soma = 0, sat = 0, escuro = 0, claro = 0;
+      for (let i = 0; i < n; i++){ const r = d[i*4], gg = d[i*4+1], b = d[i*4+2]; const y = (0.299*r + 0.587*gg + 0.114*b)/255; L[i] = y; soma += y; if (y < 0.06) escuro++; if (y > 0.96) claro++; sat += (Math.max(r,gg,b) - Math.min(r,gg,b))/255; }
+      const med = soma/n; let vari = 0; for (let i = 0; i < n; i++) vari += (L[i]-med)*(L[i]-med); const contraste = Math.sqrt(vari/n);
+      let lap = 0, lapN = 0; for (let y = 1; y < h-1; y++) for (let x = 1; x < w-1; x++){ const i = y*w+x; const v = 4*L[i] - L[i-1] - L[i+1] - L[i-w] - L[i+w]; lap += v*v; lapN++; }
+      const nitidez = lap / Math.max(1, lapN);
+      const expo = Math.max(0, 1 - Math.abs(med - 0.5)/0.5) * (1 - Math.min(1, (escuro + claro)/n*3));
+      res.push({ f, nitidez, expo, contraste: Math.min(1, contraste/0.28), cor: Math.min(1, (sat/n)/0.25), res: Math.min(1, (f.w*f.h || im.naturalWidth*im.naturalHeight)/(1600*1200)), hor: im.naturalWidth >= im.naturalHeight ? 1 : 0.6 });
+    } catch(e){ res.push({ f, nitidez:0, expo:0, contraste:0, cor:0, res:0, hor:0 }); }
+  }
+  const maxN = Math.max(...res.map(r => r.nitidez), 1e-9);
+  res.forEach(r => { r.score = 0.35*(r.nitidez/maxN) + 0.25*r.expo + 0.15*r.contraste + 0.05*r.cor + 0.1*r.res + 0.1*r.hor; });
+  return res.sort((a,b) => b.score - a.score).map(r => r.f);
+}
 async function exportPDF(ad){
   if (!window.jspdf){ toast('A biblioteca de PDF não carregou. Verifique a ligação.'); return; }
   const { jsPDF } = window.jspdf; const doc = new jsPDF({unit:'mm', format:'a4'}); const W = 210, H = 297, M = 14;
@@ -2329,7 +2365,7 @@ async function exportPDF(ad){
   doc.setFont('helvetica','bold'); doc.setFontSize(13); ink([255,255,255]); doc.text('PropSell', M, 9.2);
   doc.setFont('helvetica','normal'); doc.setFontSize(8.5); ink(GOLD); doc.text(P(`FICHA DO IMOVEL  ·  REF. ${adRef(ad)}`), W-M, 9, {align:'right'});
   // fotografia principal
-  const fotos = (ad.fotos||[]).filter(f => f.data);
+  const fotos = await pontuarFotos((ad.fotos||[]).filter(f => f.data));   // a melhor primeiro
   const extras = [...fotos.slice(1).map(f => ({d:f.data, dec:false})), ...(ad.decoradas||[]).map(d => ({d:d.data, dec:true}))].slice(0,4);
   let y = 15;
   // altura da fotografia principal: ocupa o que o texto não precisar (entre 80 e 125 mm)
