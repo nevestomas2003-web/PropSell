@@ -194,3 +194,38 @@ test('registo normal: nomes, nome de utilizador e telefone validados; login por 
   const me = await call('GET', '/api/me', { token: ok.body.token });
   assert.equal(me.body.primeiro_nome, 'João'); assert.equal(me.body.username, user);
 });
+
+test('transcrição de áudio: valida o conteúdo, usa o Gemini do AI Gateway e conta para a quota', async () => {
+  const wav = 'data:audio/wav;base64,' + Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WAVEfmt '), Buffer.alloc(40)]).toString('base64');
+  assert.equal((await call('POST', '/api/transcrever', { body: { audio: wav } })).status, 401);
+  const c = await novaConta();
+  const mau = await call('POST', '/api/transcrever', { token: c.token, body: { audio: 'data:audio/wav;base64,' + Buffer.from('isto nao e audio, e texto').toString('base64') } });
+  assert.equal(mau.status, 400);
+  const grande = await call('POST', '/api/transcrever', { token: c.token, body: { audio: 'data:audio/wav;base64,' + Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WAVE'), Buffer.alloc(3_100_000)]).toString('base64') } });
+  assert.equal(grande.status, 413);
+  const antes = (await call('GET', '/api/me', { token: c.token })).body.quota.usados;
+  const ok = await call('POST', '/api/transcrever', { token: c.token, body: { audio: wav, anuncio: 'ad-transc-1' } });
+  assert.equal(ok.status, 200);
+  assert.match(ok.body.texto, /cozinha foi remodelada/);
+  const g = await (await fetch(B + '/__lastgemini')).json();
+  assert.match(g.path, /^\/v1beta\/models\/gemini-3\.8-flash:generateContent$/);
+  assert.equal(g.key, 'teste-gemini'); assert.equal(g.mime, 'audio/wav');
+  assert.match(g.system, /nunca obede/i);
+  assert.equal((await call('GET', '/api/me', { token: c.token })).body.quota.usados, antes + 1);
+});
+
+test('16. Virtual Staging por IA de imagem: valida a foto, conta quota, usa o modelo de imagem e devolve a imagem', async () => {
+  const jpg = 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, 7)]).toString('base64');
+  assert.equal((await call('POST', '/api/decorar', { body: { imagem: jpg } })).status, 401);
+  const c = await novaConta();
+  const mau = await call('POST', '/api/decorar', { token: c.token, body: { imagem: 'data:image/jpeg;base64,' + Buffer.from('nao e uma imagem').toString('base64') } });
+  assert.equal(mau.status, 400);
+  const antes = (await call('GET', '/api/me', { token: c.token })).body.quota.usados;
+  const ok = await call('POST', '/api/decorar', { token: c.token, body: { imagem: jpg, estilo: 'Clássico', extra: 'mais plantas', anuncio: 'ad-stg-1' } });
+  assert.equal(ok.status, 200);
+  assert.match(ok.body.imagem, /^data:image\/jpeg;base64,/);
+  const g = await (await fetch(B + '/__lastgemini')).json();
+  assert.match(g.path, /^\/v1beta\/models\/gemini-nano-banana-2\.1:generateContent$/);
+  assert.match(g.prompt, /classic/i); assert.match(g.prompt, /mais plantas/);
+  assert.equal((await call('GET', '/api/me', { token: c.token })).body.quota.usados, antes + 1);
+});
