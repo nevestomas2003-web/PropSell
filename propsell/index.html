@@ -594,6 +594,15 @@ function localGenerate(ad){
 const LOCAIS_PT = ['Lisboa','Porto','Braga','Coimbra','Faro','Setúbal','Aveiro','Viseu','Leiria','Évora','Beja','Castelo Branco','Guarda','Bragança','Vila Real','Viana do Castelo','Portalegre','Santarém','Funchal','Ponta Delgada','Cascais','Sintra','Oeiras','Amadora','Almada','Seixal','Matosinhos','Vila Nova de Gaia','Gaia','Gondomar','Maia','Guimarães','Loures','Odivelas','Barreiro','Albufeira','Lagos','Portimão','Tavira','Loulé','Olhão','Sesimbra','Mafra','Torres Vedras','Estoril','Parede','Carcavelos','Espinho','Póvoa de Varzim','Vila do Conde','Valongo','Paredes','Felgueiras','Barcelos','Fátima','Peniche','Caldas da Rainha','Alcobaça','Nazaré','Óbidos','Montijo','Palmela','Sines','Costa da Caparica','Ericeira','Vilamoura','Quarteira'];
 const normLocal = t => String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const locaisEm = (texto, ignorarPerto) => { const t = normLocal(texto); return LOCAIS_PT.filter(l => { const n = normLocal(l); const re = new RegExp('(^|[^a-z])' + n.replace(/ /g,'\\s+') + '(?![a-z])', 'g'); let m; while ((m = re.exec(t))){ const antes = t.slice(Math.max(0, m.index - 28), m.index + (m[1] ? 1 : 0)); if (ignorarPerto && /(perto|proximo|junto|arredores|distancia|minutos|km|saida|acesso|liga[cç]ao|comboio|metro).{0,22}$/.test(antes)) continue; return true; } return false; }); };
+function distEd(a, b){ const m = a.length, n = b.length; if (Math.abs(m-n) > 2) return 9; let p = Array.from({length:n+1}, (_,j) => j); for (let i = 1; i <= m; i++){ const c = [i]; for (let j = 1; j <= n; j++) c[j] = Math.min(p[j]+1, c[j-1]+1, p[j-1] + (a[i-1] === b[j-1] ? 0 : 1)); p = c; } return p[n]; }
+// Palavra do campo Localização que é quase uma cidade conhecida (ex.: «Portp» → Porto). Devolve {errada, certa} ou null.
+function quaseLocal(loc){
+  const pal = String(loc||'').split(/[,;/]+/).map(x => x.trim()).filter(Boolean);
+  for (const p of pal){ const n = normLocal(p); if (n.length < 4 || LOCAIS_PT.some(l => normLocal(l) === n)) continue;
+    const alvo = LOCAIS_PT.find(l => { const ln = normLocal(l); return ln.length >= 4 && distEd(n, ln) <= (ln.length >= 7 ? 2 : 1); });
+    if (alvo) return { errada: p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), certa: alvo }; }
+  return null;
+}
 // Conflito entre os campos do formulário (tipologia, área, localização) e o que as notas dizem. Determinístico, sem IA.
 function conflitosDados(ad){
   const notas = String(ad.notas||'').replace(/^Transcrição da nota de voz:[ \t]*$/gim,'');
@@ -603,9 +612,12 @@ function conflitosDados(ad){
   if (/^T\d$/.test(tip) && tn.length && !tn.includes(tip)){
     out.push({ id: uid(), campo:'tipologia', valorCampo: tip, valorNotas: tn[0], afirmacao: `Tipologia: ${tn[0]} nas notas, ${tip} no formulário`, motivo: `As suas notas dizem ${tn[0]}, mas o campo Tipologia tem ${tip}. Escolha qual está certo.`, trecho:'', trechoNotas:'', sugestao:'', decisao:null });
   }
-  const doForm = locaisEm(ad.localizacao, false), dasNotas = locaisEm(notas, true);
-  if (doForm.length && dasNotas.length && !dasNotas.some(l => doForm.some(f => normLocal(f) === normLocal(l) || normLocal(ad.localizacao).includes(normLocal(l))))){
-    out.push({ id: uid(), campo:'localizacao', valorCampo: doForm[0], valorNotas: dasNotas[0], afirmacao: `Localização: ${dasNotas[0]} nas notas, ${doForm[0]} no formulário`, motivo: `As suas notas referem ${dasNotas[0]}, mas o campo Localização tem ${doForm[0]}. Escolha qual está certo.`, trecho:'', trechoNotas:'', sugestao:'', decisao:null });
+  const locF = String(ad.localizacao||'').trim(), doForm = locaisEm(locF, false), dasNotas = locaisEm(notas, true), quase = quaseLocal(locF);
+  const bate = l => doForm.some(f => normLocal(f) === normLocal(l)) || normLocal(locF).includes(normLocal(l));
+  if (locF && dasNotas.length && !dasNotas.some(bate) && (doForm.length || quase)){
+    out.push({ id: uid(), campo:'localizacao', valorCampo: locF, valorNotas: dasNotas[0], afirmacao: `Localização: ${dasNotas[0]} nas notas, ${locF} no formulário`, motivo: `As suas notas referem ${dasNotas[0]}, mas o campo Localização tem «${locF}». Escolha qual fica.`, trecho:'', trechoNotas:'', sugestao:'', decisao:null });
+  } else if (locF && quase && !doForm.length){
+    out.push({ id: uid(), campo:'localizacao', valorCampo: locF, valorNotas: locF.replace(new RegExp(quase.errada, 'i'), quase.certa), afirmacao: `Localização: «${locF}» parece mal escrita (${quase.certa}?)`, motivo: `O campo Localização tem «${locF}», que parece um erro de escrita de ${quase.certa}. Escolha qual fica.`, trecho:'', trechoNotas:'', sugestao:'', decisao:null });
   }
   const af = parseArea(ad.area);
   if (af > 0){
@@ -681,7 +693,7 @@ function exportBlockers(ad, canaisSel, legal){
     if (!String(ad.tipologia||'').trim()) b.push('Em falta: tipologia.');
     if (!(parseArea(ad.area) > 0)) b.push('Em falta: área.');
     if (!String(ad.localizacao||'').trim()) b.push('Em falta: localização.');
-    if (!String(legal?.certificado||'').trim()) b.push('Em falta: certificado energético.');
+    if (!legal?.simulado && !String(legal?.certificado||'').trim()) b.push('Em falta: certificado energético.');
     if (!legal?.simulado){
       if (!String(legal?.numCert||'').trim()) b.push('Em falta: número do certificado energético (consta do PDF do certificado).');
       const dc = legal?.dataCert ? new Date(legal.dataCert) : null;
@@ -691,7 +703,7 @@ function exportBlockers(ad, canaisSel, legal){
         else if (lim < hoje) b.push('Certificado caducado: tem mais de 10 anos (validade para habitação).'); }
       if (!legal?.declaro) b.push('Confirme a declaração de responsabilidade pelos dados legais.');
     }
-    if (!legal?.isento && !String(legal?.licenca||'').trim()) b.push('Em falta: licença de utilização (ou marque «isento»).');
+    if (!legal?.simulado && !legal?.isento && !String(legal?.licenca||'').trim()) b.push('Em falta: licença de utilização (ou marque «isento»).');
   }
   if ((temPortal || temRede) && ad.fotos.length < 1) b.push('Em falta: pelo menos uma fotografia válida.');
   return b;
@@ -1562,13 +1574,16 @@ function step2(ad){
     ${c.origem==='ia'?`<div class="row" style="gap:8px"><div class="bar-conf" style="flex:1"><i style="width:${c.confianca}%"></i></div><span class="hint">${c.confianca}%${c.foto?` · foto ${c.foto}`:''}</span></div>`:`<div class="hint">Acrescentada por si</div>`}
     <div class="row"><button class="btn small" data-act="f-ok" data-id="${c.id}">Aprovar</button><button class="btn small" data-act="f-edit" data-id="${c.id}">Editar</button><button class="btn small danger" data-act="f-no" data-id="${c.id}">Rejeitar</button></div></div>`).join('');
   const pend = vis.filter(c=>!c.decisao).length;
-  const conf = (ad.confNotas === 'ok') ? `<div class="card" id="conf-card"><div class="row spread"><h2>Conferência das notas com as fotografias</h2>${aiTag()}${(ad.discrepancias||[]).some(d=>!d.decisao)?'<span class="chip warn">Por resolver</span>':'<span class="chip ok">Resolvida</span>'}</div>
-    <div class="hint">${(ad.discrepancias||[]).length ? 'Estas afirmações das suas notas não batem com o que as fotografias mostram. Decida cada uma antes de gerar o texto.' : 'As suas notas batem certo com as fotografias.'}</div>${discCards(ad)}
+  syncConflitos(ad);
+  const dadosC = (ad.discrepancias||[]).filter(d => d.campo);
+  const dados = dadosC.length ? `<div class="card" id="dados-card"><div class="row spread"><h2>Dados do imóvel a confirmar</h2>${dadosC.some(d=>!d.decisao)?'<span class="chip warn">Obrigatório</span>':'<span class="chip ok">Resolvido</span>'}</div><div class="hint">Os dados que escreveu no início não batem com as suas notas. Escolha o valor que fica: sem isto não é possível gerar o anúncio.</div>${discCards(ad, d => d.campo)}</div>` : '';
+  const conf = (ad.confNotas === 'ok') ? `<div class="card" id="conf-card"><div class="row spread"><h2>Conferência das notas com as fotografias</h2>${aiTag()}${(ad.discrepancias||[]).some(d=>!d.decisao && !d.campo)?'<span class="chip warn">Por resolver</span>':'<span class="chip ok">Resolvida</span>'}</div>
+    <div class="hint">${(ad.discrepancias||[]).some(d=>!d.campo) ? 'Estas afirmações das suas notas não batem com o que as fotografias mostram. Decida cada uma antes de gerar o texto.' : 'As suas notas batem certo com as fotografias.'}</div>${discCards(ad, d => !d.campo)}
     <div class="field"><label for="s2-notas">Notas da visita</label><textarea id="s2-notas" data-bind="notas" style="min-height:90px">${esc(ad.notas)}</textarea></div>
     <div class="row"><button class="btn small" data-act="conf-run">Conferir de novo</button><button class="btn small" data-act="add-foto">Adicionar foto</button></div></div>` : '';
   const abrir = (ad.discrepancias||[]).some(d=>!d.decisao) && ad.confNotas==='ok';
   const rotulo = abrir ? 'Resolva as afirmações por resolver para continuar' : (ad.fotos.length && String(ad.notas||'').trim() && approved(ad).length && ad.confNotas!=='ok' ? 'Conferir as notas e continuar' : 'Gerar a proposta');
-  return `${erro}${aviso}<div class="card"><div class="row spread"><h2>Características sugeridas</h2>${vis.some(c=>c.origem==='ia')?aiTag():''}</div><div class="hint">Só aparecem sugestões com ${LIMIAR}% ou mais. Só as aprovadas entram no texto e na exportação.</div>${ocultas}${vis.some(c=>c.origem==='ia')?`<div class="autobar"><button class="btn primary" id="auto-btn" data-act="f-ok-all">Aprovar todas (${LIMIAR_AUTO}% ou mais)</button></div>`:''}${cards || '<div class="hint">Sem características por mostrar.</div>'}${vis.some(c=>c.origem==='ia')?fbRow(ad,'caracteristicas'):''}</div>${addFeatCard()}${conf}
+  return `${erro}${dados}${aviso}<div class="card"><div class="row spread"><h2>Características sugeridas</h2>${vis.some(c=>c.origem==='ia')?aiTag():''}</div><div class="hint">Só aparecem sugestões com ${LIMIAR}% ou mais. Só as aprovadas entram no texto e na exportação.</div>${ocultas}${vis.some(c=>c.origem==='ia')?`<div class="autobar"><button class="btn primary" id="auto-btn" data-act="f-ok-all">Aprovar todas (${LIMIAR_AUTO}% ou mais)</button></div>`:''}${cards || '<div class="hint">Sem características por mostrar.</div>'}${vis.some(c=>c.origem==='ia')?fbRow(ad,'caracteristicas'):''}</div>${addFeatCard()}${conf}
   <div class="actionbar"><button class="btn primary block" data-act="to-proposta" ${abrir?'disabled':''}>${rotulo}${pend?` (${pend} por decidir serão ignoradas)`:''}</button></div>`;
 }
 const addFeatCard = () => `<div class="card"><h2>Acrescentar característica</h2><div class="field"><label class="sr" for="f-new">Nova característica</label><input id="f-new" type="text" placeholder="Ex.: piso em madeira" autocomplete="off"></div><button class="btn" data-act="f-add">Acrescentar</button></div>`;
@@ -1593,11 +1608,11 @@ function step3(ad){
   <div id="stg"></div>
   <div id="savebox"></div>`;
 }
-function discCards(ad){
-  return (ad.discrepancias||[]).map(d => d.campo ? `<div class="disc ${d.decisao?'done':''}">
-    <div class="row spread"><strong>${esc(d.afirmacao)}</strong>${d.decisao?`<span class="chip ${d.decisao==='descartada'?'warn':'ok'}">${d.decisao==='alterada'?'Campo corrigido':'Mantido o formulário'}</span>`:'<span class="chip warn">Por resolver</span>'}</div>
+function discCards(ad, filtro){
+  return (ad.discrepancias||[]).filter(filtro || (() => true)).map(d => d.campo ? `<div class="disc ${d.decisao?'done':''}">
+    <div class="row spread"><strong>${esc(d.afirmacao)}</strong>${d.decisao?`<span class="chip ${d.decisao==='descartada'?'warn':'ok'}">${d.decisao==='alterada'?'Campo corrigido':'Fica o valor do formulário'}</span>`:'<span class="chip warn">Por resolver</span>'}</div>
     <div class="hint">${esc(d.motivo)}</div>
-    ${d.decisao?`<div class="row"><button class="btn small" data-act="d-reopen" data-id="${d.id}">Alterar decisão</button></div>`:`<div class="row"><button class="btn small" data-act="d-campo-manter" data-id="${d.id}">Manter ${esc(d.campo==='area'?d.valorCampo+' m²':d.valorCampo)}</button><button class="btn small primary" data-act="d-campo-ir" data-id="${d.id}">Ir corrigir o campo</button></div>`}
+    ${d.decisao?`<div class="row"><button class="btn small" data-act="d-reopen" data-id="${d.id}">Alterar decisão</button></div>`:`<div class="row"><button class="btn small primary" data-act="d-campo-notas" data-id="${d.id}">Ficar com ${esc(d.campo==='area'?d.valorNotas+' m²':d.valorNotas)}</button><button class="btn small" data-act="d-campo-manter" data-id="${d.id}">Ficar com ${esc(d.campo==='area'?d.valorCampo+' m²':d.valorCampo)}</button><button class="btn small" data-act="d-campo-ir" data-id="${d.id}">Escrever outro valor</button></div>`}
   </div>` : `<div class="disc ${d.decisao?'done':''}">
     <div class="row spread"><strong>${esc(d.afirmacao)}</strong>${d.decisao?`<span class="chip ${d.decisao==='descartada'?'warn':'ok'}">${d.decisao==='mantida'?'Alterações mantidas':d.decisao==='alterada'?'Alterada por si':'Descartada (assumida por si)'}</span>`:'<span class="chip warn">Por resolver</span>'}</div>
     <div class="hint">${esc(d.motivo)}</div>
@@ -1635,13 +1650,17 @@ async function stagingImagemIA(foto, estilo, extra, ad){
   if (!online()) return null;
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 120000);
   try {
-    const r = await fetch('/api/decorar', { method:'POST', headers:{'content-type':'application/json', 'authorization':'Bearer ' + tok()}, signal: ctl.signal, body: JSON.stringify({ imagem: foto.data, estilo, extra: extra || '', anuncio: ad.id }) });
+    const r = await fetch('/api/decorar', { method:'POST', headers:{'content-type':'application/json', 'authorization':'Bearer ' + tok()}, signal: ctl.signal, body: JSON.stringify({ imagem: foto.data, estilo, extra: extra || '', anuncio: ad.id, proporcao: await (async () => { try { const o = await loadImage(foto.data); return o.naturalWidth / o.naturalHeight; } catch(e){ return 0; } })() }) });
     let d = null; try { d = await r.json(); } catch(e){}
     if (r.status === 401){ sessionLost(); throw new AIError('sessao', 'sessão'); }
     if (!r.ok || !d || !d.imagem) throw new AIError(r.status === 429 ? 'quota' : 'indisponivel', (d && d.message) || 'indisponível');
-    const im = await loadImage(d.imagem); const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
-    const W = Math.round(im.naturalWidth*k), H = Math.round(im.naturalHeight*k);
-    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const c = cv.getContext('2d'); c.drawImage(im, 0, 0, W, H);
+    const im = await loadImage(d.imagem), orig = await loadImage(foto.data);
+    const k = Math.min(1, 1600 / Math.max(orig.naturalWidth, orig.naturalHeight));
+    const W = Math.round(orig.naturalWidth*k), H = Math.round(orig.naturalHeight*k);   // mesmas dimensões e proporção da fotografia original
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const c = cv.getContext('2d');
+    const ri = im.naturalWidth / im.naturalHeight, ro = W / H;
+    if (Math.abs(ri - ro) / ro < 0.06) c.drawImage(im, 0, 0, W, H);   // diferença pequena: ajusta sem cortar
+    else { const s2 = Math.max(W / im.naturalWidth, H / im.naturalHeight), dw = im.naturalWidth*s2, dh = im.naturalHeight*s2; c.drawImage(im, (W-dw)/2, (H-dh)/2, dw, dh); }
     stampStagingLabel(c, W, H);   // a etiqueta «Imagem decorada virtualmente» é sempre aplicada
     return cv.toDataURL('image/jpeg', 0.9);
   } finally { clearTimeout(timer); }
@@ -1677,7 +1696,6 @@ function refreshRegen(){
 }
 // Mantém os avisos «campo vs notas» em dia: desaparecem assim que o agente corrige o campo ou as notas, e surgem se passar a haver conflito.
 function syncConflitos(ad){
-  if (!ad.gerado && ad.confNotas !== 'ok') return;
   const atuais = conflitosDados(ad), antes = (ad.discrepancias||[]).length;
   const resto = (ad.discrepancias||[]).filter(d => !d.campo || atuais.some(a => a.afirmacao === d.afirmacao));
   const novos = atuais.filter(a => !resto.some(d => d.campo && d.afirmacao === a.afirmacao));
@@ -1794,6 +1812,7 @@ function screenCompare(){
 }
 function screenExport(){
   const ad = curAd(); if (!ad){ V.name='list'; return screenTab(); }
+  if (ad.legal && ad.legal.simulado && ad.legal.licenca === 'SIMULADO-0000/2020'){ ad.legal.licenca = ''; if (ad.legal.certificado === 'C') ad.legal.certificado = ''; touch(ad); }   // versão anterior da simulação inventava estes valores
   const e = V.exp;
   let body = '';
   if (e.stage === 'setup'){
@@ -1806,8 +1825,8 @@ function screenExport(){
       <div class="field"><label for="x-dc">Data de emissão</label><input id="x-dc" type="date" data-legal="dataCert" value="${esc(ad.legal.dataCert||'')}" ${ad.legal.simulado?'disabled':''}><div class="hint">Validade de 10 anos para habitação. Pode confirmar o certificado na pesquisa pública do Portal SCE (ADENE).</div></div>
       <label class="checkline"><input type="checkbox" data-legal-check="isento" ${ad.legal.isento?'checked':''}> Isento (tenho certidão de isenção)</label>
       <label class="checkline"><input type="checkbox" data-legal-check="declaro" ${ad.legal.declaro?'checked':''} ${ad.legal.simulado?'disabled':''}> Declaro, sob minha responsabilidade, que estes dados são verdadeiros e correspondem aos documentos do imóvel.</label>
-      <label class="checkline"><input type="checkbox" data-legal-check="simulado" ${ad.legal.simulado?'checked':''}> Modo de simulação (demonstração): preenche dados fictícios e marca o anúncio como «SIMULADO»</label>
-      ${ad.legal.simulado?'<div class="banner info">Dados legais simulados. Não têm validade legal e ficam identificados como «SIMULADO» no texto exportado e no PDF.</div>':''}</div>
+      <label class="checkline"><input type="checkbox" data-legal-check="simulado" ${ad.legal.simulado?'checked':''}> Modo de simulação (demonstração): dispensa os dados legais e marca o anúncio como «SIMULADO»</label>
+      ${ad.legal.simulado?'<div class="banner info">Simulação: os dados legais não são exigidos. Só aparece o que escrever (a classe energética fica «por indicar» se a deixar em branco) e o anúncio é marcado como «SIMULADO» no texto exportado e no PDF.</div>':''}</div>
     ${e.blockers && e.blockers.length ? `<div class="banner bad" role="alert"><div><strong>Exportação bloqueada</strong><ul style="margin:6px 0 0;padding-left:18px">${e.blockers.map(b=>`<li>${esc(b)}</li>`).join('')}</ul></div></div>`:''}
     <button class="btn primary block" data-act="x-validate">Validar e pré-visualizar</button>`;
   } else {
@@ -1832,7 +1851,7 @@ function fichaCampos(ad){
   const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : '';
   const l = ad.legal || {};
   const f = [['Título', ad.titulo], ['Tipologia', ad.tipologia], ['Área (m²)', parseArea(ad.area).toLocaleString('pt-PT')], ['Preço', preco], ['Localização', ad.localizacao],
-    ['Certificado energético', l.certificado], ['N.º do certificado', l.simulado ? '' : l.numCert], ['Data de emissão do certificado', l.simulado ? '' : l.dataCert], ['Licença de utilização', l.isento ? 'Isento (certidão de isenção)' : l.licenca], ['Origem dos dados legais', l.simulado ? 'SIMULADO (demonstração, sem validade legal)' : (l.certificado ? 'Declarado pelo agente' : '')]];
+    ['Certificado energético', l.certificado || (l.simulado ? 'Por indicar (simulação)' : '')], ['N.º do certificado', l.simulado ? '' : l.numCert], ['Data de emissão do certificado', l.simulado ? '' : l.dataCert], ['Licença de utilização', l.isento ? 'Isento (certidão de isenção)' : l.licenca], ['Origem dos dados legais', l.simulado ? 'SIMULADO (demonstração, sem validade legal)' : (l.certificado ? 'Declarado pelo agente' : '')]];
   const fe = (typeof approved === 'function' ? approved(ad) : []).map(c => c.nome);
   if (fe.length) f.push(['Características', fe.join(', ')]);
   return f.filter(x => String(x[1]||'').trim());
@@ -2115,6 +2134,7 @@ document.addEventListener('click', async ev => {
     case 'f-add': { const i = $('#f-new'); const v = i.value.trim(); if (!v){ toast('Escreva o nome da característica.'); i.focus(); break; } ad.caracteristicas.push({id:uid(), nome:v.toLowerCase(), confianca:100, origem:'manual', decisao:'aprovada'}); ad.extraido = true; featChanged(ad); break; }
     case 'to-proposta': await conferirEGerar(ad); break;
     case 'conf-run': ad.confNotas = null; await conferirNotas(ad); render(); break;
+    case 'd-campo-notas': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); ad[d.campo] = d.valorNotas; d.decisao = 'alterada'; logAcao('Decisão sobre dados do anúncio'); syncConflitos(ad); if (ad.gerado) markEdited(ad); touch(ad); render(); toast(`${{area:'Área', localizacao:'Localização'}[d.campo] || 'Tipologia'} passou a ${d.campo==='area' ? d.valorNotas+' m²' : d.valorNotas}.${ad.gerado ? ' Se o título ou a descrição referem o valor antigo, gere de novo.' : ''}`); break; }
     case 'd-campo-manter': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); d.decisao = 'descartada'; discChanged(ad); break; }
     case 'd-campo-ir': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); V.step = 1; render(); const el = $({area:'#f-area', localizacao:'#f-loc'}[d.campo] || '#f-tip'); if (el){ el.scrollIntoView({block:'center'}); el.focus(); } toast(`Corrija o campo ${{area:'Área', localizacao:'Localização'}[d.campo] || 'Tipologia'} (ou as notas) e volte à proposta. Se o título ou a descrição mencionam o valor antigo, edite-os.`); break; }
     case 'd-keep': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); applyDisc(ad, d, d.sugestao); d.decisao='mantida'; discChanged(ad); break; }
@@ -2198,8 +2218,8 @@ document.addEventListener('change', async ev => {
   else if (t.dataset.canal){ const ad = curAd(); const id = t.dataset.canal; ad.canaisSel = t.checked ? [...new Set([...ad.canaisSel, id])] : ad.canaisSel.filter(x=>x!==id); touch(ad); }
   else if (t.dataset.legal){ const ad = curAd(); ad.legal[t.dataset.legal] = t.value; touch(ad); }
   else if (t.dataset.legalCheck){ const ad = curAd(), k = t.dataset.legalCheck; ad.legal[k] = t.checked;
-    if (k === 'simulado' && t.checked){ Object.assign(ad.legal, {certificado:'C', licenca:'SIMULADO-0000/2020', isento:false, numCert:'', dataCert:'', declaro:false}); }
-    if (k === 'simulado' && !t.checked){ Object.assign(ad.legal, {certificado:'', licenca:'', numCert:'', dataCert:'', declaro:false}); }
+    if (k === 'simulado' && t.checked){ if (ad.legal.licenca === 'SIMULADO-0000/2020') ad.legal.licenca = ''; ad.legal.declaro = false; }   // a simulação não inventa classe nem licença
+
     touch(ad); render(); }
 });
 document.addEventListener('input', ev => {
@@ -2255,6 +2275,8 @@ async function conferirNotas(ad){
 }
 async function conferirEGerar(ad){
   syncConflitos(ad);
+  const dadosPend = (ad.discrepancias||[]).find(d => d.campo && !d.decisao);
+  if (dadosPend){ V.step = 2; render(); const el = $('#dados-card'); if (el) el.scrollIntoView({block:'start', behavior:'smooth'}); toast(`Escolha primeiro: ${dadosPend.afirmacao}`); return; }
   const precisa = ad.fotos.length && String(ad.notas||'').trim() && approved(ad).length;
   if (precisa && ad.confNotas !== 'ok'){
     await conferirNotas(ad);
@@ -2356,7 +2378,8 @@ async function exportPacote(ad, c){
     z.file('campos.txt', campos.map(([k,v]) => `${k}: ${v}`).join('\n') + '\n');
     z.file('dados.csv', '﻿' + campos.map(([k]) => csvCel(k)).join(';') + '\n' + campos.map(([,v]) => csvCel(v)).join(';') + '\n');
   }
-  const todas = [...ad.fotos.map((f,i) => ({d:f.data, n:String(i+1).padStart(2,'0')})), ...(ad.decoradas||[]).map((d,i) => ({d:d.data, n:`decorada-virtualmente-${String(i+1).padStart(2,'0')}`}))];
+  const ordem = await pontuarFotos((ad.fotos||[]).filter(f => f.data));   // a melhor fotografia é a 01 (capa nos portais)
+  const todas = [...ordem.map((f,i) => ({d:f.data, n:String(i+1).padStart(2,'0')})), ...(ad.decoradas||[]).map((d,i) => ({d:d.data, n:`decorada-virtualmente-${String(i+1).padStart(2,'0')}`}))];
   try { for (const perfil of (PERFIS_IMG[c.id] || [{pasta:'fotos', caixa:[1600,1600]}])) for (const f of todas) z.file(`${perfil.pasta}/${f.n}.jpg`, await reenquadrar(f.d, perfil), {base64:true}); }
   catch(e){ toast('Não foi possível preparar uma das imagens.'); return; }
   const blob = await z.generateAsync({type:'blob'});
@@ -2399,11 +2422,17 @@ async function exportPDF(ad){
   doc.setFont('helvetica','normal'); doc.setFontSize(8.5); ink(GOLD); doc.text(P(`FICHA DO IMOVEL  ·  REF. ${adRef(ad)}`), W-M, 9, {align:'right'});
   // fotografia principal
   const fotos = await pontuarFotos((ad.fotos||[]).filter(f => f.data));   // a melhor primeiro
-  const extras = [...fotos.slice(1).map(f => ({d:f.data, dec:false})), ...(ad.decoradas||[]).map(d => ({d:d.data, dec:true}))].slice(0,4);
+  const decs = (ad.decoradas||[]).filter(d => d.data).map(d => ({d:d.data, dec:true}));
+  const extras = [...fotos.slice(1).map(f => ({d:f.data, dec:false})), ...decs].slice(0,4);
+  if (decs.length && !extras.some(e => e.dec)) extras[extras.length-1] = decs[0];   // havendo imagens decoradas, pelo menos uma aparece
   let y = 15;
   // altura da fotografia principal: ocupa o que o texto não precisar (entre 80 e 125 mm)
   const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : ''; const pw = preco ? 52 : 0;
-  const THUMB_H = extras.length ? 36 : 0, FOOT = 16;
+  // fotografias de baixo: sempre inteiras (sem corte), numa fila que ocupa a largura toda.
+  // 1 foto usa o espaço das 4, 2 ficam metade/metade, 3 e 4 repartem a largura conforme a proporção de cada uma.
+  for (const e of extras){ try { const im = await loadImage(e.d); e.r = im.naturalWidth / im.naturalHeight; } catch(err){ e.r = 4/3; } }
+  const GAP = 3, AW = W - 2*M, somaR = extras.reduce((a,e) => a + e.r, 0);
+  const THUMB_H = extras.length ? Math.min((AW - (extras.length-1)*GAP) / somaR, {1:78, 2:72, 3:58, 4:46}[extras.length]) : 0, FOOT = 16;
   doc.setFont('helvetica','bold'); doc.setFontSize(17); const tl = doc.splitTextToSize(P(ad.titulo), W-2*M-pw-4).slice(0,2);
   const fe = approved(ad).map(c=>c.nome); const carac = fe.join('  ·  ');
   doc.setFont('helvetica','normal'); doc.setFontSize(8.5); const caracH = () => { if (!carac) return 0; doc.setFont('helvetica','normal'); doc.setFontSize(8.5); return 5 + doc.splitTextToSize(P(carac), W-2*M).length*4; };
@@ -2423,8 +2452,9 @@ async function exportPDF(ad){
   // factos-chave
   const area = parseArea(ad.area); const cert = ad.legal?.certificado || '';
   const factos = [['TIPOLOGIA', ad.tipologia||'-'], ['AREA', area ? `${area.toLocaleString('pt-PT')} m2` : '-'], ['PRECO / m2', preco && area ? fmtEUR(Math.round(parseArea(ad.preco)/area)) : '-']];
-  const bw = cert ? (W-2*M-3*3)/4 : (W-2*M-2*3)/3;
+  const bw = (W-2*M-3*3)/4;
   factos.forEach((f,i) => { const x = M + i*(bw+3); fill([244,246,248]); doc.roundedRect(x, y, bw, 14, 1.5, 1.5, 'F'); doc.setFont('helvetica','normal'); doc.setFontSize(6.5); ink(MUTE); doc.text(f[0], x+3, y+4.6); doc.setFont('helvetica','bold'); doc.setFontSize(11.5); ink(NAVY); doc.text(P(f[1]), x+3, y+10.8); });
+  if (!cert){ const x = M + 3*(bw+3); fill([244,246,248]); doc.roundedRect(x, y, bw, 14, 1.5, 1.5, 'F'); doc.setFont('helvetica','normal'); doc.setFontSize(6.5); ink(MUTE); doc.text('CLASSE ENERGETICA', x+3, y+4.6); doc.setFont('helvetica','bold'); doc.setFontSize(10); ink(MUTE); doc.text('Por indicar', x+3, y+10.8); }
   if (cert){ const x = M + 3*(bw+3); const c = COR[cert] || MUTE; fill(c); doc.roundedRect(x, y, bw, 14, 1.5, 1.5, 'F'); doc.setFont('helvetica','normal'); doc.setFontSize(6.5); ink(cert==='C'||cert==='B-'||cert==='D' ? NAVY : [255,255,255]); doc.text('CLASSE ENERGETICA', x+3, y+4.6); doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.text(P(cert), x+3, y+11); }
   y += 19;
   // zona inferior reservada: miniaturas + rodapé
@@ -2439,9 +2469,11 @@ async function exportPDF(ad){
   doc.setFont('helvetica','normal'); doc.setFontSize(fs); ink(INK); doc.text(lines, M, y+3.5); y += lines.length*lh + 6;
   if (carac){ doc.setFont('helvetica','bold'); doc.setFontSize(7.5); ink(NAVY); doc.text('CARACTERISTICAS', M, y); doc.setFont('helvetica','normal'); doc.setFontSize(8.5); ink(INK); doc.text(doc.splitTextToSize(P(carac), W-2*M), M, y+4.2); }
   // miniaturas
-  if (extras.length){ const ty = H - FOOT - THUMB_H - 2, g = 3, tw = (W-2*M-(extras.length-1)*g)/extras.length;
-    for (let i=0;i<extras.length;i++){ const x = M + i*(tw+g); try { doc.addImage(await cover(extras[i].d, tw, THUMB_H), 'JPEG', x, ty, tw, THUMB_H); } catch(e){}
-      if (extras[i].dec){ fill(NAVY); doc.rect(x, ty+THUMB_H-6, tw, 6, 'F'); doc.setFont('helvetica','normal'); doc.setFontSize(6.5); ink([255,255,255]); doc.text(P('Imagem decorada virtualmente'), x+2, ty+THUMB_H-2); } } }
+  if (extras.length){ const ty = H - FOOT - THUMB_H - 2; const larg = extras.map(e => e.r * THUMB_H); let x = M + (AW - larg.reduce((a,b) => a+b, 0) - (extras.length-1)*GAP) / 2;
+    for (let i=0;i<extras.length;i++){ const tw = larg[i];
+      try { doc.addImage(await cover(extras[i].d, tw, THUMB_H), 'JPEG', x, ty, tw, THUMB_H); } catch(e){}   // caixa com a proporção da foto: «cover» não corta nada
+      if (extras[i].dec){ doc.setFont('helvetica','normal'); doc.setFontSize(6); const lw = doc.getTextWidth ? doc.getTextWidth(P('Imagem decorada virtualmente')) + 4 : 34; fill(NAVY); doc.rect(x, ty+THUMB_H-5, Math.min(lw, tw), 5, 'F'); ink([255,255,255]); doc.text(P('Imagem decorada virtualmente'), x+2, ty+THUMB_H-1.6); }
+      x += tw + GAP; } }
   // rodapé
   fill(NAVY); doc.rect(0,H-FOOT,W,FOOT,'F'); fill(GOLD); doc.rect(0,H-FOOT,W,0.7,'F');
   const l = ad.legal || {}; const partes = [l.simulado ? 'SIMULADO (demonstracao, sem validade legal)' : '', cert ? `Certificado energetico: classe ${cert}${l.numCert ? ' n. '+l.numCert : ''}` : '', l.isento ? 'Licenca de utilizacao: isento' : (l.licenca ? `Licenca de utilizacao n. ${l.licenca}` : '')].filter(Boolean);
