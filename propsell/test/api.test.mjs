@@ -227,5 +227,6 @@ test('16. Virtual Staging por IA de imagem: valida a foto, conta quota, usa o mo
   const g = await (await fetch(B + '/__lastgemini')).json();
   assert.match(g.path, /^\/v1beta\/models\/gemini-nano-banana-2\.1:generateContent$/);
   assert.match(g.prompt, /classic/i); assert.match(g.prompt, /mais plantas/);
+  assert.match(g.prompt, /corridor/i); assert.equal(ok.body.verificacao.estruturaAlterada, false);
   assert.equal((await call('GET', '/api/me', { token: c.token })).body.quota.usados, antes + 1);
 });

@@ -16,7 +16,11 @@ let aiCalls = 0, lastSystem = '', lastGemini = null;
 // Gemini falso (transcrição): guarda o último pedido e devolve um texto fixo
 http.createServer((req, res) => {
   let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
-    const j = JSON.parse(b); const part = j.contents[0].parts[0].inline_data;
+    const j = JSON.parse(b);
+    if (j.contents[0].parts[0].text && /Imagem 1/.test(j.contents[0].parts[0].text)) {   // verificação da estrutura no Virtual Staging
+      res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: process.env.TESTE_ESTRUTURA_ALTERADA ? '{"alterada":true,"motivo":"O corredor foi tapado."}' : '{"alterada":false,"motivo":""}' }] } }] })); return;
+    }
+    const part = j.contents[0].parts[0].inline_data;
     lastGemini = { path: req.url, key: req.headers['x-goog-api-key'], mime: part.mime_type, bytes: part.data.length, system: j.systemInstruction.parts[0].text };
     if (j.generationConfig && j.generationConfig.responseModalities) {   // edição de imagem (Virtual Staging): devolve a imagem recebida
       lastGemini.prompt = j.contents[0].parts[1].text;

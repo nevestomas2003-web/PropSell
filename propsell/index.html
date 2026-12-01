@@ -1632,7 +1632,7 @@ function refreshStaging(){
   const lim = canStage(ad);
   const decs = (ad.decoradas||[]).map(d => `<div class="thumb" title="${esc(d.estilo)}"><img src="${d.data}" alt="Imagem decorada virtualmente (${esc(d.estilo)})"><button data-act="stg-rm" data-id="${d.id}" aria-label="Remover imagem decorada">×</button></div>`).join('');
   const pick = ad.fotos.map(f => `<button class="thumb" data-act="stg-pick" data-id="${f.id}" style="border:3px solid ${f.id===g.fotoId?'var(--accent)':'transparent'};padding:0;cursor:pointer" aria-label="Escolher ${esc(f.nome)}" aria-pressed="${f.id===g.fotoId}"><img src="${f.data}" alt=""></button>`).join('');
-  const prev = g.preview ? `<div class="field"><strong>Pré-visualização (${esc(g.preview.estilo)})</strong><img src="${g.preview.data}" alt="Pré-visualização do Virtual Staging" style="width:100%;border-radius:12px">${g.preview.modoLocal?'<div class="hint">Modo local: peças genéricas, porque a IA não respondeu.</div>':''}<div class="row"><button class="btn small primary" data-act="stg-ok">Aprovar</button><button class="btn small" data-act="stg-no">Descartar</button></div></div>` : '';
+  const prev = g.preview ? `<div class="field"><strong>Pré-visualização (${esc(g.preview.estilo)})</strong><img src="${g.preview.data}" alt="Pré-visualização do Virtual Staging" style="width:100%;border-radius:12px">${g.preview.modoLocal?'<div class="hint">Modo local: peças genéricas, porque a IA não respondeu.</div>':''}${g.preview.aviso?`<div class="banner warn"><div><strong>Atenção à estrutura da divisão.</strong> ${esc(g.preview.aviso)} Compare com a original antes de aprovar, ou gere outra vez.</div></div>`:''}<div class="row"><button class="btn small primary" data-act="stg-ok">Aprovar</button><button class="btn small" data-act="stg-no">Descartar</button></div></div>` : '';
   host.innerHTML = `<div class="card"><div class="row spread"><h2>Virtual Staging (opcional)</h2><span class="chip">${ad.stagingTentativas||0}/${STG_MAX_TENT} tentativas</span></div>
     <div class="hint">Um modelo de IA acrescenta mobiliário à fotografia, no estilo escolhido, sem alterar a divisão. O mobiliário não existe: é uma pré-visualização, e toda a imagem decorada fica identificada como «${STG_LABEL}» e assim é exportada. Se a IA de imagem não responder, a app desenha peças esquemáticas.</div>
     ${ad.fotos.length?`<div class="thumbs">${pick}</div>
@@ -1648,7 +1648,7 @@ function refreshStaging(){
 // Virtual Staging realista: um modelo de imagem edita a fotografia (servidor). Devolve null se não estiver disponível, para usar o desenho local.
 async function stagingImagemIA(foto, estilo, extra, ad){
   if (!online()) return null;
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 120000);
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 180000);
   try {
     const r = await fetch('/api/decorar', { method:'POST', headers:{'content-type':'application/json', 'authorization':'Bearer ' + tok()}, signal: ctl.signal, body: JSON.stringify({ imagem: foto.data, estilo, extra: extra || '', anuncio: ad.id, proporcao: await (async () => { try { const o = await loadImage(foto.data); return o.naturalWidth / o.naturalHeight; } catch(e){ return 0; } })() }) });
     let d = null; try { d = await r.json(); } catch(e){}
@@ -1662,18 +1662,22 @@ async function stagingImagemIA(foto, estilo, extra, ad){
     if (Math.abs(ri - ro) / ro < 0.06) c.drawImage(im, 0, 0, W, H);   // diferença pequena: ajusta sem cortar
     else { const s2 = Math.max(W / im.naturalWidth, H / im.naturalHeight), dw = im.naturalWidth*s2, dh = im.naturalHeight*s2; c.drawImage(im, (W-dw)/2, (H-dh)/2, dw, dh); }
     stampStagingLabel(c, W, H);   // a etiqueta «Imagem decorada virtualmente» é sempre aplicada
-    return cv.toDataURL('image/jpeg', 0.9);
+    const v = d.verificacao; return { img: cv.toDataURL('image/jpeg', 0.9), aviso: v && v.estruturaAlterada ? (v.motivo || 'A IA pode ter alterado paredes, portas ou passagens.') : '' };
   } finally { clearTimeout(timer); }
 }
 async function gerarStaging(ad){
   const g = V.stg; const foto = ad.fotos.find(f => f.id === g.fotoId); if (!foto) return;
   const lim = canStage(ad); if (!lim.ok){ g.erro = lim.motivo; refreshStaging(); return; }
-  g.erro = null; g.descartada = null; g.busy = true; refreshStaging(); showLoading('A decorar a divisão…');
+  g.erro = null; g.descartada = null; g.busy = true; refreshStaging(); showLoading('A decorar a divisão…', {ms: 90000});
+  const fases = [[0,'A enviar a fotografia…'],[4000,'A IA está a decorar a divisão…'],[30000,'A verificar que a estrutura da divisão não mudou…'],[55000,'Quase pronto…']];
+  const t0 = Date.now(), fTimer = setInterval(() => { const el = Date.now()-t0; const f = fases.filter(x => el >= x[0]).pop(); setLoading(f[1]); if (!loadingEl) clearInterval(fTimer); }, 500);
   let plan, modoLocal = false;
   try {
     const data = await stagingImagemIA(foto, g.estilo, g.extra, ad);
-    if (data){ ad.stagingTentativas = (ad.stagingTentativas||0) + 1; g.preview = { data, fotoId: foto.id, estilo: g.estilo, modoLocal:false, ia:true }; g.busy = false; hideLoading(); touch(ad); refreshStaging(); return; }
-  } catch(e){ if (e && e.kind === 'sessao'){ g.busy = false; hideLoading(); return; } if (e && e.kind === 'quota'){ g.busy = false; hideLoading(); g.erro = 'Quota diária de IA esgotada. Repõe-se amanhã.'; refreshStaging(); return; } toast('Decoração por IA indisponível: a usar o desenho local.'); }
+    clearInterval(fTimer);
+    if (data){ ad.stagingTentativas = (ad.stagingTentativas||0) + 1; g.preview = { data: data.img, aviso: data.aviso, fotoId: foto.id, estilo: g.estilo, modoLocal:false, ia:true }; g.busy = false; hideLoading(); touch(ad); refreshStaging(); return; }
+  } catch(e){ clearInterval(fTimer); if (e && e.kind === 'sessao'){ g.busy = false; hideLoading(); return; } if (e && e.kind === 'quota'){ g.busy = false; hideLoading(); g.erro = 'Quota diária de IA esgotada. Repõe-se amanhã.'; refreshStaging(); return; } toast('Decoração por IA indisponível: a usar o desenho local.'); }
+  clearInterval(fTimer);
   try { plan = await aiStaging(foto, g.estilo, g.extra); }
   catch(e){ plan = localStagingPlan(); modoLocal = true; toast('Virtual Staging em modo local: a IA não respondeu.'); }
   ad.stagingTentativas = (ad.stagingTentativas||0) + 1;
@@ -2363,7 +2367,7 @@ function leiaMe(ad, c){
     ? ['1. No Instagram, crie uma nova publicação e escolha as imagens da pasta fotos/.', '2. Cole a legenda de legenda.txt (já inclui as hashtags e cabe no limite).', '3. Publique e, na PropSell, carregue em «Já publiquei neste canal».']
     : ['1. No Facebook, crie uma nova publicação e escolha as imagens da pasta fotos/.', '2. Cole o texto de anuncio.txt.', '3. Publique e, na PropSell, carregue em «Já publiquei neste canal».'];
   const formatos = (PERFIS_IMG[c.id]||[]).map(f => `- ${f.pasta}/: ${f.nota}`).join('\n');
-  const dec = (ad.decoradas||[]).length ? '\nAs imagens «decorada-virtualmente» têm a etiqueta «Imagem decorada virtualmente». Não a retire.\n' : '';
+  const dec = (ad.decoradas||[]).length ? '\nAs imagens «decorada-virtualmente» substituem a fotografia original da mesma divisão e têm a etiqueta «Imagem decorada virtualmente». Não a retire.\n' : '';
   return `PropSell · pacote para ${c.nome}\nReferência ${adRef(ad)}\n\n${p.join('\n')}\n\nImagens (inteiras, sem cortes e com a proporção original, só com menos resolução):\n${formatos}\n${dec}\nGerado pela PropSell. Conteúdo revisto pelo agente.\n`;
 }
 async function exportPacote(ad, c){
@@ -2378,8 +2382,8 @@ async function exportPacote(ad, c){
     z.file('campos.txt', campos.map(([k,v]) => `${k}: ${v}`).join('\n') + '\n');
     z.file('dados.csv', '﻿' + campos.map(([k]) => csvCel(k)).join(';') + '\n' + campos.map(([,v]) => csvCel(v)).join(';') + '\n');
   }
-  const ordem = await pontuarFotos((ad.fotos||[]).filter(f => f.data));   // a melhor fotografia é a 01 (capa nos portais)
-  const todas = [...ordem.map((f,i) => ({d:f.data, n:String(i+1).padStart(2,'0')})), ...(ad.decoradas||[]).map((d,i) => ({d:d.data, n:`decorada-virtualmente-${String(i+1).padStart(2,'0')}`}))];
+  const ordem = await imagensExport(ad);   // a melhor é a 01 (capa nos portais); a decorada substitui a sua original
+  const todas = ordem.map((f,i) => ({d:f.data, n:String(i+1).padStart(2,'0') + (f.dec ? '-decorada-virtualmente' : '')}));
   try { for (const perfil of (PERFIS_IMG[c.id] || [{pasta:'fotos', caixa:[1600,1600]}])) for (const f of todas) z.file(`${perfil.pasta}/${f.n}.jpg`, await reenquadrar(f.d, perfil), {base64:true}); }
   catch(e){ toast('Não foi possível preparar uma das imagens.'); return; }
   const blob = await z.generateAsync({type:'blob'});
@@ -2387,6 +2391,12 @@ async function exportPacote(ad, c){
   if (ok){ ad.exportacoes.push({data:nowISO(), canal:c.nome + ' (pacote)', resultado:'Pacote preparado e descarregado'}); touch(ad); toast(`Pacote ${c.nome} guardado.`); render(); }
 }
 // Escolhe a melhor fotografia para a capa: nitidez, exposição, contraste, cor, resolução e orientação horizontal (sem IA, no dispositivo).
+// Imagens a exportar: uma por fotografia. Se a fotografia tem uma versão decorada aprovada, vai a decorada (a última) no lugar da original.
+async function imagensExport(ad){
+  const ordem = await pontuarFotos((ad.fotos||[]).filter(f => f.data));   // ordem pela qualidade da fotografia original
+  return ordem.map(f => { const dd = (ad.decoradas||[]).filter(d => d.data && d.origemId === f.id); const d = dd[dd.length-1];
+    return d ? { data: d.data, dec: true, fotoId: f.id } : { data: f.data, dec: false, fotoId: f.id }; });
+}
 async function pontuarFotos(fotos){
   const res = [];
   for (const f of fotos){
@@ -2421,10 +2431,8 @@ async function exportPDF(ad){
   doc.setFont('helvetica','bold'); doc.setFontSize(13); ink([255,255,255]); doc.text('PropSell', M, 9.2);
   doc.setFont('helvetica','normal'); doc.setFontSize(8.5); ink(GOLD); doc.text(P(`FICHA DO IMOVEL  ·  REF. ${adRef(ad)}`), W-M, 9, {align:'right'});
   // fotografia principal
-  const fotos = await pontuarFotos((ad.fotos||[]).filter(f => f.data));   // a melhor primeiro
-  const decs = (ad.decoradas||[]).filter(d => d.data).map(d => ({d:d.data, dec:true}));
-  const extras = [...fotos.slice(1).map(f => ({d:f.data, dec:false})), ...decs].slice(0,4);
-  if (decs.length && !extras.some(e => e.dec)) extras[extras.length-1] = decs[0];   // havendo imagens decoradas, pelo menos uma aparece
+  const fotos = await imagensExport(ad);   // a melhor primeiro; as decoradas substituem a sua original
+  const extras = fotos.slice(1, 5).map(f => ({d:f.data, dec:f.dec}));
   let y = 15;
   // altura da fotografia principal: ocupa o que o texto não precisar (entre 80 e 125 mm)
   const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : ''; const pw = preco ? 52 : 0;
