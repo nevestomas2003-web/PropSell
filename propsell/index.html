@@ -1611,7 +1611,7 @@ function refreshStaging(){
   const pick = ad.fotos.map(f => `<button class="thumb" data-act="stg-pick" data-id="${f.id}" style="border:3px solid ${f.id===g.fotoId?'var(--accent)':'transparent'};padding:0;cursor:pointer" aria-label="Escolher ${esc(f.nome)}" aria-pressed="${f.id===g.fotoId}"><img src="${f.data}" alt=""></button>`).join('');
   const prev = g.preview ? `<div class="field"><strong>Pré-visualização (${esc(g.preview.estilo)})</strong><img src="${g.preview.data}" alt="Pré-visualização do Virtual Staging" style="width:100%;border-radius:12px">${g.preview.modoLocal?'<div class="hint">Modo local: peças genéricas, porque a IA não respondeu.</div>':''}<div class="row"><button class="btn small primary" data-act="stg-ok">Aprovar</button><button class="btn small" data-act="stg-no">Descartar</button></div></div>` : '';
   host.innerHTML = `<div class="card"><div class="row spread"><h2>Virtual Staging (opcional)</h2><span class="chip">${ad.stagingTentativas||0}/${STG_MAX_TENT} tentativas</span></div>
-    <div class="hint">A IA indica onde há espaço livre e a app desenha o mobiliário no estilo escolhido. É uma pré-visualização esquemática, não uma fotografia gerada. Toda a imagem decorada fica identificada como «${STG_LABEL}» e assim é exportada.</div>
+    <div class="hint">Um modelo de IA acrescenta mobiliário à fotografia, no estilo escolhido, sem alterar a divisão. O mobiliário não existe: é uma pré-visualização, e toda a imagem decorada fica identificada como «${STG_LABEL}» e assim é exportada. Se a IA de imagem não responder, a app desenha peças esquemáticas.</div>
     ${ad.fotos.length?`<div class="thumbs">${pick}</div>
     <div class="field"><label for="stg-estilo">Estilo</label><select id="stg-estilo" data-stg="estilo">${STG_ESTILOS.map(e=>`<option ${e===g.estilo?'selected':''}>${e}</option>`).join('')}</select></div>
     <div class="field"><label for="stg-extra">Instruções adicionais (opcional)</label><input id="stg-extra" type="text" data-stg="extra" value="${esc(g.extra)}" placeholder="Ex.: sofá cinzento, muita planta" autocomplete="off"></div>
@@ -1622,11 +1622,31 @@ function refreshStaging(){
     ${decs?`<div><strong>Imagens decoradas aprovadas (${ad.decoradas.length}/${STG_MAX_DECORADAS})</strong><div class="thumbs" style="margin-top:8px">${decs}</div></div>`:''}
   </div>`;
 }
+// Virtual Staging realista: um modelo de imagem edita a fotografia (servidor). Devolve null se não estiver disponível, para usar o desenho local.
+async function stagingImagemIA(foto, estilo, extra, ad){
+  if (!online()) return null;
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 120000);
+  try {
+    const r = await fetch('/api/decorar', { method:'POST', headers:{'content-type':'application/json', 'authorization':'Bearer ' + tok()}, signal: ctl.signal, body: JSON.stringify({ imagem: foto.data, estilo, extra: extra || '', anuncio: ad.id }) });
+    let d = null; try { d = await r.json(); } catch(e){}
+    if (r.status === 401){ sessionLost(); throw new AIError('sessao', 'sessão'); }
+    if (!r.ok || !d || !d.imagem) throw new AIError(r.status === 429 ? 'quota' : 'indisponivel', (d && d.message) || 'indisponível');
+    const im = await loadImage(d.imagem); const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+    const W = Math.round(im.naturalWidth*k), H = Math.round(im.naturalHeight*k);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const c = cv.getContext('2d'); c.drawImage(im, 0, 0, W, H);
+    stampStagingLabel(c, W, H);   // a etiqueta «Imagem decorada virtualmente» é sempre aplicada
+    return cv.toDataURL('image/jpeg', 0.9);
+  } finally { clearTimeout(timer); }
+}
 async function gerarStaging(ad){
   const g = V.stg; const foto = ad.fotos.find(f => f.id === g.fotoId); if (!foto) return;
   const lim = canStage(ad); if (!lim.ok){ g.erro = lim.motivo; refreshStaging(); return; }
   g.erro = null; g.descartada = null; g.busy = true; refreshStaging(); showLoading('A decorar a divisão…');
   let plan, modoLocal = false;
+  try {
+    const data = await stagingImagemIA(foto, g.estilo, g.extra, ad);
+    if (data){ ad.stagingTentativas = (ad.stagingTentativas||0) + 1; g.preview = { data, fotoId: foto.id, estilo: g.estilo, modoLocal:false, ia:true }; g.busy = false; hideLoading(); touch(ad); refreshStaging(); return; }
+  } catch(e){ if (e && e.kind === 'sessao'){ g.busy = false; hideLoading(); return; } if (e && e.kind === 'quota'){ g.busy = false; hideLoading(); g.erro = 'Quota diária de IA esgotada. Repõe-se amanhã.'; refreshStaging(); return; } toast('Decoração por IA indisponível: a usar o desenho local.'); }
   try { plan = await aiStaging(foto, g.estilo, g.extra); }
   catch(e){ plan = localStagingPlan(); modoLocal = true; toast('Virtual Staging em modo local: a IA não respondeu.'); }
   ad.stagingTentativas = (ad.stagingTentativas||0) + 1;
@@ -1649,7 +1669,7 @@ function refreshRegen(){
 }
 // Mantém os avisos «campo vs notas» em dia: desaparecem assim que o agente corrige o campo ou as notas, e surgem se passar a haver conflito.
 function syncConflitos(ad){
-  if (!ad.gerado) return;
+  if (!ad.gerado && ad.confNotas !== 'ok') return;
   const atuais = conflitosDados(ad), antes = (ad.discrepancias||[]).length;
   const resto = (ad.discrepancias||[]).filter(d => !d.campo || atuais.some(a => a.afirmacao === d.afirmacao));
   const novos = atuais.filter(a => !resto.some(d => d.campo && d.afirmacao === a.afirmacao));
@@ -1706,7 +1726,7 @@ function notesBody(){
     'H6 — Sem fotografias a coerência é «Não aplicável» e o anúncio nunca fica Concluído nem exportável.',
     'H8 — Regenerar com IA (UC-01 FA5): a nova versão aparece ao lado da atual e só a substitui se aceitar; ao aceitar o anúncio volta a Rascunho e exige nova revisão. Se as fotografias ou as características mudaram, a extração corre primeiro.',
     'H9 — Contas e trial: o utilizador entra com email e palavra-passe, ou experimenta sem conta durante 7 dias e 5 gerações (valores propostos, a confirmar com o docente). Ao criar conta, os anúncios do trial passam para ela. As quotas de IA (100 pedidos por dia, 10 regenerações e 20 tentativas de Virtual Staging por anúncio) são aplicadas no servidor.',
-    'H7 — Virtual Staging: máximo de 20 imagens decoradas e 20 tentativas por anúncio (RN05 do UC-01). A decoração é uma pré-visualização esquemática, não uma imagem gerada por IA.'];
+    'H7 — Virtual Staging: máximo de 20 imagens decoradas e 20 tentativas por anúncio (RN05 do UC-01). A decoração é uma pré-visualização (mobiliário acrescentado por IA de imagem ou, em modo local, peças esquemáticas) e fica sempre identificada como «Imagem decorada virtualmente».'];
   const lim = [
     'A transcrição de áudio é feita no servidor (modelo Gemini, via AI Gateway da Netlify) e aceita ficheiros até cerca de 3 MB; a nota passa a texto nas notas, para revisão do agente. Fora do servidor (por exemplo na versão de teste) a transcrição é simulada. A transcrição pode errar com sotaques e ruído, por isso é sempre revista.',
     'A câmara abre o seletor de fotografias do dispositivo. Não há gravação de microfone dentro da app. As fotografias são reduzidas automaticamente, sem limite de tamanho do ficheiro.',
@@ -2184,7 +2204,8 @@ document.addEventListener('input', ev => {
   if (t.dataset.edit){ ad.versaoAnterior = null; if (ad.gerado){ markEdited(ad); if (ad.discrepancias.length === 0 || true){ /* RN09 */ } } if (V.step === 3) refreshStep3(); }
   if (t.dataset.price){ ad.precoNota = ad.precoNota; ad.estado = ad.estado==='Publicado' ? 'Publicado' : computeEstado(ad); if (V.step === 3) refreshStep3(); }
   if (['tipologia','area','localizacao'].includes(t.dataset.bind)){ if (V.formErr){ delete V.formErr[t.dataset.bind]; } }
-  if (t.dataset.bind === 'notas' && !ad.gerado){ ad.confNotas = null; }
+  if ((t.dataset.bind === 'notas' || t.dataset.bind === 'tipologia' || t.dataset.bind === 'area') && !ad.gerado){ ad.confNotas = null; }   // a conferência das notas repete-se com os dados novos
+  if ((t.dataset.bind === 'tipologia' || t.dataset.bind === 'area') && ad.gerado){ markEdited(ad); syncConflitos(ad); }
   if (ad.gerado && t.dataset.bind === 'notas'){ markEdited(ad); if (V.step === 3) refreshStep3(); }
   touch(ad);
 });
@@ -2225,6 +2246,7 @@ async function conferirNotas(ad){
   ad.confNotas = 'ok'; touch(ad); hideLoading();
 }
 async function conferirEGerar(ad){
+  syncConflitos(ad);
   const precisa = ad.fotos.length && String(ad.notas||'').trim() && approved(ad).length;
   if (precisa && ad.confNotas !== 'ok'){
     await conferirNotas(ad);

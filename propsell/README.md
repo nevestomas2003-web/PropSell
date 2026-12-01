@@ -12,6 +12,7 @@ App de anúncios imobiliários a partir das visitas (fotografias + notas), com I
 
 ## Variáveis de ambiente (Netlify → Site configuration → Environment variables)
 - `DATABASE_URL` — ligação ao Postgres (Neon). **Obrigatória.**
+- `TRANSCRIBE_MODEL` — opcional (por defeito `gemini-3.8-flash`, que consta da lista do AI Gateway): modelo que transcreve as notas de voz em `/api/transcrever`. Usa o Gemini do AI Gateway da Netlify (`GEMINI_API_KEY` e `GOOGLE_GEMINI_BASE_URL` são injetadas automaticamente). Aceita áudio até cerca de 3 MB e conta para `QUOTA_DIA`. Não foi testado contra o Gateway real, só contra um Gemini simulado.
 - `AI_MODEL` — opcional (por defeito `claude-sonnet-5`). A chave da IA vem do Netlify AI Gateway; se definir `ANTHROPIC_API_KEY`, é essa que é usada.
 - `HASH_SALT` — opcional; sal para o hash dos IP (limites de trial).
 - Limites (opcionais, todos com valor por defeito): `QUOTA_DIA` (100), `REGEN_MAX` (10), `STG_MAX_TENT` (20), `TRIAL_DIAS` (7), `TRIAL_GERACOES` (5), `TRIALS_POR_IP_DIA` (3). Durante os testes convém `QUOTA_DIA=10` para poupar créditos de IA.
@@ -51,3 +52,7 @@ Consultar o registo: `select acao, count(*) from registo_acao group by 1;` (Neon
 - Recuperação de palavra-passe por email não existe (falta um serviço de envio de email).
 - Notas de voz com mais de ~3 MB ficam só no dispositivo (limite de 6 MB por pedido no Netlify).
 - Publicação em portais continua simulada (confirmação do agente).
+
+
+## Virtual Staging por IA de imagem
+`netlify/functions/decorar.mjs` (POST /api/decorar) usa um modelo de imagem do Gemini no AI Gateway. Por defeito tenta `gemini-nano-banana-2.1`, depois `gemini-3.1-flash-image-preview` e `gemini-3.1-flash-lite-image`; `STAGING_MODEL` fixa um modelo. Se falhar, a app usa o desenho esquemático local. Conta para a quota diária e para as 20 tentativas por anúncio.
