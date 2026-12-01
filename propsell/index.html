@@ -112,8 +112,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spinner{animation-duration:3s}}
 #toasts{position:absolute;left:12px;right:12px;bottom:76px;display:flex;flex-direction:column;gap:8px;z-index:30;pointer-events:none}
-.toast.snack{pointer-events:auto;display:flex;align-items:center;justify-content:space-between;gap:12px}
-.toast.snack .btn{min-height:36px;padding:4px 12px;color:var(--ink)}
 .toast{background:var(--ink);color:var(--bg);padding:12px 14px;border-radius:12px;font-weight:600;font-size:14px;box-shadow:0 6px 18px rgba(0,0,0,.25)}
 .fab{position:absolute;right:16px;bottom:78px;z-index:10;box-shadow:0 8px 20px rgba(31,86,200,.35);border-radius:16px}
 .preview{border:1px dashed var(--line);border-radius:12px;padding:12px;background:var(--bg);white-space:pre-wrap;font-size:14px;max-height:220px;overflow:auto}
@@ -446,6 +444,7 @@ details.tips summary{cursor:pointer;color:var(--accent);font-weight:700;min-heig
 /* Ligação à IA fora do claude.ai: se window.claude não existir, usa o backend /api/ai.
    Mantém a mesma interface (use('sample') -> s(prompt), s.json(prompt, {images, signal}), s.limits()). */
 (function(){
+  if (window.claude) return;
   const MAXSIDE = 1024, QUALITY = 0.72;
   async function toPart(blob){
     const url = URL.createObjectURL(blob);
@@ -473,9 +472,7 @@ details.tips summary{cursor:pointer;color:var(--accent);font-weight:700;min-heig
   const s = (prompt, opts) => call(prompt, opts, false);
   s.json = async (prompt, opts) => { const t = await call(prompt, opts, true); return JSON.parse(String(t).trim().replace(/^```(?:json)?/i,'').replace(/```$/,'').trim()); };
   s.limits = async () => ({ images: true });
-  const backend = { use: async (name) => name === 'sample' ? s : null };
-  window.__propsellBackend = backend;
-  if (!window.claude) window.claude = backend;
+  window.claude = { use: async (name) => name === 'sample' ? s : null };
 })();
 </script>
 <script>
@@ -504,7 +501,7 @@ const CANAIS = [
   {id:'imovirtual', nome:'Imovirtual', tipo:'portal'},
   {id:'instagram', nome:'Instagram', tipo:'rede'},
   {id:'facebook', nome:'Facebook', tipo:'rede'},
-  {id:'pdf', nome:'Dossiê Comercial em PDF', tipo:'pdf'}
+  {id:'pdf', nome:'PDF (dossiê comercial)', tipo:'pdf'}
 ];
 
 /* ---------- Regras de negócio (funções puras, também usadas pela verificação) ---------- */
@@ -593,7 +590,11 @@ function localGenerate(ad){
   return { titulo, descricao: d };
 }
 // Modo local — coerência por palavras-chave
-// Conflito entre os campos do formulário (tipologia, área) e o que as notas dizem. Determinístico, sem IA.
+// Cidades e concelhos conhecidos, para detetar notas que apontam para outra localização do que o formulário.
+const LOCAIS_PT = ['Lisboa','Porto','Braga','Coimbra','Faro','Setúbal','Aveiro','Viseu','Leiria','Évora','Beja','Castelo Branco','Guarda','Bragança','Vila Real','Viana do Castelo','Portalegre','Santarém','Funchal','Ponta Delgada','Cascais','Sintra','Oeiras','Amadora','Almada','Seixal','Matosinhos','Vila Nova de Gaia','Gaia','Gondomar','Maia','Guimarães','Loures','Odivelas','Barreiro','Albufeira','Lagos','Portimão','Tavira','Loulé','Olhão','Sesimbra','Mafra','Torres Vedras','Estoril','Parede','Carcavelos','Espinho','Póvoa de Varzim','Vila do Conde','Valongo','Paredes','Felgueiras','Barcelos','Fátima','Peniche','Caldas da Rainha','Alcobaça','Nazaré','Óbidos','Montijo','Palmela','Sines','Costa da Caparica','Ericeira','Vilamoura','Quarteira'];
+const normLocal = t => String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const locaisEm = (texto, ignorarPerto) => { const t = normLocal(texto); return LOCAIS_PT.filter(l => { const n = normLocal(l); const re = new RegExp('(^|[^a-z])' + n.replace(/ /g,'\\s+') + '(?![a-z])', 'g'); let m; while ((m = re.exec(t))){ const antes = t.slice(Math.max(0, m.index - 28), m.index + (m[1] ? 1 : 0)); if (ignorarPerto && /(perto|proximo|junto|arredores|distancia|minutos|km|saida|acesso|liga[cç]ao|comboio|metro).{0,22}$/.test(antes)) continue; return true; } return false; }); };
+// Conflito entre os campos do formulário (tipologia, área, localização) e o que as notas dizem. Determinístico, sem IA.
 function conflitosDados(ad){
   const notas = String(ad.notas||'').replace(/^Transcrição da nota de voz:[ \t]*$/gim,'');
   const out = [];
@@ -601,6 +602,10 @@ function conflitosDados(ad){
   const tn = [...new Set((notas.match(/\bT\s?\d\b/gi)||[]).map(x => x.toUpperCase().replace(/\s/g,'')))];
   if (/^T\d$/.test(tip) && tn.length && !tn.includes(tip)){
     out.push({ id: uid(), campo:'tipologia', valorCampo: tip, valorNotas: tn[0], afirmacao: `Tipologia: ${tn[0]} nas notas, ${tip} no formulário`, motivo: `As suas notas dizem ${tn[0]}, mas o campo Tipologia tem ${tip}. Escolha qual está certo.`, trecho:'', trechoNotas:'', sugestao:'', decisao:null });
+  }
+  const doForm = locaisEm(ad.localizacao, false), dasNotas = locaisEm(notas, true);
+  if (doForm.length && dasNotas.length && !dasNotas.some(l => doForm.some(f => normLocal(f) === normLocal(l) || normLocal(ad.localizacao).includes(normLocal(l))))){
+    out.push({ id: uid(), campo:'localizacao', valorCampo: doForm[0], valorNotas: dasNotas[0], afirmacao: `Localização: ${dasNotas[0]} nas notas, ${doForm[0]} no formulário`, motivo: `As suas notas referem ${dasNotas[0]}, mas o campo Localização tem ${doForm[0]}. Escolha qual está certo.`, trecho:'', trechoNotas:'', sugestao:'', decisao:null });
   }
   const af = parseArea(ad.area);
   if (af > 0){
@@ -906,7 +911,7 @@ const curAd = () => getAd(V.adId);
 function adRef(a){ const d = String(a.criado || '').replace(/[^0-9]/g, ''); return 'PS-' + (d.slice(2, 6) || '0000') + '-' + String(a.id || '').replace(/[^a-z0-9]/gi, '').slice(0, 4).toUpperCase(); }
 function adShort(a){ const zona = String(a.localizacao || '').split(',')[0].trim(); return [a.tipologia, zona].filter(Boolean).join(' · ') || 'Novo anúncio'; }
 function newAd(){
-  return { id: uid(), criado: nowISO(), atualizado: nowISO(), tipologia:'', localizacao:'', freguesia:'', area:'', notas:'', audio:null, fotos:[], caracteristicas:[], ocultas:0,
+  return { id: uid(), criado: nowISO(), atualizado: nowISO(), tipologia:'', localizacao:'', area:'', notas:'', audio:null, fotos:[], caracteristicas:[], ocultas:0,
     titulo:'', descricao:'', preco:'', precoNota:'', revisado:false, discrepancias:[], coerenciaVerificada:null, estado:'Rascunho', jaPublicado:false,
     gerado:false, confNotas:null, decoradas:[], stagingTentativas:0, fila:false, modoLocal:false, erro:null, exportacoes:[], canaisConfirmados:{}, legal:{certificado:'', licenca:'', isento:false, numCert:'', dataCert:'', declaro:false, simulado:false}, canaisSel:[] };
 }
@@ -944,8 +949,7 @@ function apagarComAnular(ads, msg, depois){
 function dialog({title, text, ok='OK', cancel=null, danger=false}){
   return new Promise(res => {
     const host = $('#overlay-host'); const d = document.createElement('div'); d.className='overlay'; d.setAttribute('role','dialog'); d.setAttribute('aria-modal','true');
-    const bOk = `<button class="btn ${danger?'danger':'primary'}" data-r="1">${esc(ok)}</button>`, bNo = cancel?`<button class="btn" data-r="0">${esc(cancel)}</button>`:'';
-    d.innerHTML = `<div class="dialog"><h3>${esc(title)}</h3><div>${text}</div><div class="${stack?'dlg-stack':'dlg-row'}">${stack?bOk+bNo:bNo+bOk}</div></div>`;
+    d.innerHTML = `<div class="dialog"><h3>${esc(title)}</h3><div>${text}</div><div class="row" style="justify-content:flex-end">${cancel?`<button class="btn" data-r="0">${esc(cancel)}</button>`:''}<button class="btn ${danger?'danger':'primary'}" data-r="1">${esc(ok)}</button></div></div>`;
     d.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (!b) return; d.remove(); res(b.dataset.r === '1'); });
     host.appendChild(d); d.querySelector('[data-r="1"]').focus();
   });
@@ -967,7 +971,6 @@ let sampleNS = undefined, aiLimits = null;
 async function getSample(){
   if (sampleNS !== undefined) return sampleNS;
   try { sampleNS = (window.claude && await window.claude.use('sample')) || null; } catch(e){ sampleNS = null; }
-  if (!sampleNS && window.__propsellBackend){ try { sampleNS = await window.__propsellBackend.use('sample'); } catch(e){ sampleNS = null; } }
   if (sampleNS){ try { aiLimits = await sampleNS.limits(); } catch(e){ aiLimits = {images:true}; } }
   return sampleNS;
 }
@@ -1050,7 +1053,7 @@ function limparTitulo(t, max){
 }
 async function aiGenerate(ad, instrucoes){
   return callAI('Geração de título, descrição e preço', async (s, signal) => {
-    const dados = { tipologia: ad.tipologia, localizacao: sanitizeNotes(ad.localizacao).texto, freguesia: sanitizeNotes(ad.freguesia||'').texto, area_m2: parseArea(ad.area), notas_do_agente: sanitizeNotes(ad.notas).texto, caracteristicas_confirmadas: approved(ad).map(c=>c.nome), tem_fotografias: ad.fotos.length>0 };
+    const dados = { tipologia: ad.tipologia, localizacao: sanitizeNotes(ad.localizacao).texto, area_m2: parseArea(ad.area), notas_do_agente: sanitizeNotes(ad.notas).texto, caracteristicas_confirmadas: approved(ad).map(c=>c.nome), tem_fotografias: ad.fotos.length>0 };
     const prompt = `Escreve um anúncio imobiliário em português de Portugal, tom profissional e rigoroso, para este imóvel.
 ${GUARDA_NOTAS}
 Dados (usa SÓ estes dados, não acrescentes divisões, equipamentos ou características que neles não constem): ${JSON.stringify(dados)}
@@ -1393,7 +1396,7 @@ function progBar(a){
 }
 
 /* ---------- Render ---------- */
-function chipEstado(e){ return `<span class="est ${esc(e)}">${esc(e)}</span>`; }
+function chipEstado(e){ return `<span class="chip ${e==='Publicado'?'acc':e==='Concluído'?'ok':'warn'}">${esc(e)}</span>`; }
 function chipCoer(c){ if (c == null) return ''; return `<span class="chip ${c==='Validada'?'ok':c==='Pendente'?'warn':''}">Coerência: ${esc(c)}</span>`; }
 function screenWelcome(){
   const m = V.authMode || 'menu';
@@ -1424,8 +1427,6 @@ function render(){
   const anim = !prev || prev === key ? '' : (prev.startsWith('tab:') && key.startsWith('tab:') && !/settings|notes/.test(prev + key)) ? 'enter-u' : (ord(key) >= ord(prev) ? 'enter-f' : 'enter-b');
   let html = '';
   if (V.name === 'edit') html = screenEdit();
-  else if (V.name === 'regen') html = screenRegen();
-  else if (V.name === 'staging') html = screenStaging();
   else if (V.name === 'export') html = screenExport();
   else if (V.name === 'compare') html = screenCompare();
   else html = screenTab();
@@ -1454,8 +1455,9 @@ function screenProfile(){
   <div class="card menu">${row('settings','Definições','Estado da IA e registos','data-act="tab" data-tab="settings"')}${row('notes','Notas do protótipo','Hipóteses, limitações e verificação','data-act="tab" data-tab="notes"')}${P && P.tipo === 'trial' ? row('user','Criar conta','Guarde os anúncios numa conta','data-act="auth-upgrade"') : ''}${row('logout','Terminar sessão','Volta ao ecrã de entrada','data-act="logout"')}</div></main>` + tabsBar();
 }
 function screenTab(){
-  if (V.tab === 'settings') return header('Definições') + `<main id="main">${settingsBody()}</main>` + tabsBar();
-  if (V.tab === 'notes') return header('Protótipo') + `<main id="main">${notesBody()}</main>` + tabsBar();
+  if (V.tab === 'profile') return screenProfile();
+  if (V.tab === 'settings') return header('Definições','Estado da IA e registos', true) + `<main id="main">${settingsBody()}</main>` + tabsBar();
+  if (V.tab === 'notes') return header('Notas do protótipo','Hipóteses, limitações e verificação', true) + `<main id="main">${notesBody()}</main>` + tabsBar();
   const ads = [...S.ads].sort((a,b)=> b.atualizado.localeCompare(a.atualizado));
   const offline = !online() ? `<div class="banner warn">Sem ligação à internet. Pode recolher fotografias e notas; os pedidos de IA ficam em fila.</div>` : '';
   const stor = !storageOK ? `<div class="banner bad">Este ambiente não permite guardar dados no dispositivo. Os anúncios perdem-se ao fechar a página.</div>` : '';
@@ -1489,6 +1491,7 @@ function adCard(a){
   const meta = [a.tipologia, a.area ? `${a.area} m²` : '', a.localizacao].filter(Boolean).join(' · ');
   return `<div class="ad2w"><button class="ad2" data-act="open" data-id="${a.id}"><div class="cover">${pic}<div class="over">${chipEstado(a.estado)}</div>${a.fotos.length?`<span class="cnt">${a.fotos.length} foto${a.fotos.length===1?'':'s'}</span>`:''}</div><div class="bd"><div class="t">${esc(t)}</div>${meta&&a.titulo?`<div class="meta">${esc(meta)}</div>`:''}${progBar(a)}<div class="row">${chipCoer(a.gerado?coherenceOf(a):null)}${fila}${ja}</div><div class="meta"><span class="ref">Ref. ${esc(adRef(a))}</span> · ${fmtDate(a.atualizado)}</div></div></button><button class="ad-del" data-act="del-id" data-id="${a.id}" aria-label="Apagar anúncio">${ICON.trash}</button></div>`;
 }
+
 /* ----- Ecrã de edição (3 etapas) ----- */
 function screenEdit(){
   const ad = curAd(); if (!ad){ V.name='list'; return screenTab(); }
@@ -1502,7 +1505,7 @@ function screenEdit(){
 }
 function errorsPanel(){
   const list = V.fileErrors || []; if (!list.length) return '';
-  return `<div class="banner bad" role="alert"><div>${list.map(e=>`<div><strong>${esc(e.nome)}</strong> recusada: ${esc(String(e.motivo).charAt(0).toLowerCase()+String(e.motivo).slice(1))}</div>`).join('')}</div><button class="x" data-act="close-errors">Fechar</button></div>`;
+  return `<div class="banner bad" role="alert"><div><strong>Ficheiros recusados</strong><ul style="margin:6px 0 0;padding-left:18px">${list.map(e=>`<li><strong>${esc(e.nome)}</strong>: ${esc(e.motivo)}</li>`).join('')}</ul></div><button class="x" data-act="close-errors">Fechar</button></div>`;
 }
 function step1(ad){
   const er = V.formErr || {};
@@ -1539,7 +1542,7 @@ function step1(ad){
   <button class="btn danger block" data-act="del">Apagar anúncio</button>
   <div class="actionbar"><button class="btn primary block" data-act="gerar">${ICON.spark.replace('<svg','<svg width="18" height="18"')} Gerar anúncio</button></div>`;
 }
-function errorModal(ad){
+function errorBox(ad){
   const e = ad.erro; if (!e) return '';
   if (ad.regenPend && !e.passo.startsWith('Extração')) ad.regenPend = null;
   return `<div class="banner bad" role="alert"><div><strong>${esc(e.passo)}</strong><div>${esc(e.msg)}</div>${e.detalhe?`<div class="hint" style="color:inherit;opacity:.85">Erro: ${esc(e.detalhe)}</div>`:''}<div class="hint" style="color:inherit">O anúncio está guardado como Rascunho; nada se perdeu.</div><div class="row" style="margin-top:8px"><button class="btn small" data-act="retry">Tentar de novo</button>${e.passo.startsWith('Extração')
@@ -1547,9 +1550,8 @@ function errorModal(ad){
   : `<button class="btn small" data-act="local">Usar modo local</button><button class="btn small" data-act="manual">Escrever manualmente</button>`}</div></div><button class="x" data-act="close-erro">Fechar</button></div>`;
 }
 function step2(ad){
-  if (ad.erro && ad.erro.passo.startsWith('Extração')) return step2Falha(ad);
   if (!ad.gerado && !ad.caracteristicas.length && !ad.extraido){
-    return `<div class="hint">Ainda não há características. Volte ao passo Dados e toque em «Gerar anúncio», ou acrescente características à mão.</div>${addFeatCard()}`;
+    return `<div class="card"><h2>Características</h2><div class="hint">Ainda não há características. Volte à etapa Dados e toque em «Gerar anúncio», ou adicione características à mão.</div></div>${addFeatCard()}`;
   }
   const vis = ad.caracteristicas;
   const aviso = ad.extraido && !vis.some(c=>c.origem==='ia') ? `<div class="banner warn">Confiança visual insuficiente: nenhuma característica atingiu ${LIMIAR}%. Pode preencher à mão ou substituir as fotografias.</div>` : '';
@@ -1588,7 +1590,7 @@ function step3(ad){
   <div class="card"><div class="field"><label for="p-notas">Notas da visita</label><textarea id="p-notas" data-bind="notas" style="min-height:90px">${esc(ad.notas)}</textarea></div><div class="hint">A verificação de coerência parte destas notas e do texto, e confronta-os com as fotografias. Se as alterar, a coerência volta a Pendente.</div></div>
   <div id="regen"></div>
   <div id="coh"></div>
-  ${botoes}
+  <div id="stg"></div>
   <div id="savebox"></div>`;
 }
 function discCards(ad){
@@ -1604,7 +1606,7 @@ function discCards(ad){
     ${!d.trecho && !d.trechoNotas?'<div class="hint">Não foi possível localizar o excerto: use «Alterar» para o corrigir à mão.</div>':''}
     ${d.decisao?`<div class="row"><button class="btn small" data-act="d-reopen" data-id="${d.id}">Alterar decisão</button></div>`:(d.editando?`<div class="field"><label for="de-${d.id}">Substituir por (deixe vazio para remover)</label><input id="de-${d.id}" type="text" data-dedit="${d.id}" value="${esc(d.edicao ?? d.sugestao ?? '')}" autocomplete="off"></div><div class="row"><button class="btn small primary" data-act="d-apply" data-id="${d.id}">Aplicar</button><button class="btn small" data-act="d-cancel" data-id="${d.id}">Cancelar</button><button class="btn small" data-act="d-drop" data-id="${d.id}">Descartar</button></div>`
       : d.manual ? `<div class="hint">Corrija o texto no campo de notas indicado e confirme.</div><div class="row"><button class="btn small primary" data-act="d-done" data-id="${d.id}">Já corrigi</button><button class="btn small" data-act="d-cancel" data-id="${d.id}">Cancelar</button><button class="btn small" data-act="d-drop" data-id="${d.id}">Descartar</button></div>`
-      : `<div class="row3"><button class="btn small ok" data-act="d-keep" data-id="${d.id}" ${(d.trecho||d.trechoNotas)?'':'disabled'}>Manter alterações</button><button class="btn small" data-act="d-edit" data-id="${d.id}">Alterar</button><button class="btn small" data-act="d-drop" data-id="${d.id}">Descartar</button></div>`)}
+      : `<div class="row"><button class="btn small" data-act="d-keep" data-id="${d.id}" ${(d.trecho||d.trechoNotas)?'':'disabled'}>Manter alterações</button><button class="btn small" data-act="d-edit" data-id="${d.id}">Alterar</button><button class="btn small" data-act="d-drop" data-id="${d.id}">Descartar</button></div>`)}
   </div>`).join('');
 }
 
@@ -1612,7 +1614,7 @@ function refreshStaging(){
   const host = $('#stg'); const ad = curAd(); if (!host || !ad) return;
   V.stg = V.stg || { fotoId:null, estilo:'Moderno', extra:'', preview:null, busy:false };
   const g = V.stg; if (!ad.fotos.find(f => f.id === g.fotoId)) g.fotoId = ad.fotos[0] ? ad.fotos[0].id : null;
-  const lim = canStage(ad); const foto = ad.fotos.find(f => f.id === g.fotoId);
+  const lim = canStage(ad);
   const decs = (ad.decoradas||[]).map(d => `<div class="thumb" title="${esc(d.estilo)}"><img src="${d.data}" alt="Imagem decorada virtualmente (${esc(d.estilo)})"><button data-act="stg-rm" data-id="${d.id}" aria-label="Remover imagem decorada">×</button></div>`).join('');
   const pick = ad.fotos.map(f => `<button class="thumb" data-act="stg-pick" data-id="${f.id}" style="border:3px solid ${f.id===g.fotoId?'var(--accent)':'transparent'};padding:0;cursor:pointer" aria-label="Escolher ${esc(f.nome)}" aria-pressed="${f.id===g.fotoId}"><img src="${f.data}" alt=""></button>`).join('');
   const prev = g.preview ? `<div class="field"><strong>Pré-visualização (${esc(g.preview.estilo)})</strong><img src="${g.preview.data}" alt="Pré-visualização do Virtual Staging" style="width:100%;border-radius:12px">${g.preview.modoLocal?'<div class="hint">Modo local: peças genéricas, porque a IA não respondeu.</div>':''}<div class="row"><button class="btn small primary" data-act="stg-ok">Aprovar</button><button class="btn small" data-act="stg-no">Descartar</button></div></div>` : '';
@@ -1671,8 +1673,7 @@ function refreshRegen(){
   host.innerHTML = `<div class="card" id="regen-card"><div class="row spread"><h2>Nova versão do texto</h2>${r.nova && r.nova.instrucoes ? `<span class="chip ai">${esc(r.nova.instrucoes.length > 32 ? r.nova.instrucoes.slice(0, 30) + '…' : r.nova.instrucoes)}</span>` : ''}</div>
     ${r.erro?`<div class="banner bad" role="alert"><div>${esc(r.erro)}</div><button class="x" data-act="rg-open">Tentar de novo</button></div>`:''}${cmp}
     ${!r.nova && r.descartada ? '<div class="banner info"><div>Nova versão descartada.</div><button class="x" data-act="rg-undo">Desfazer</button></div>' : ''}
-    <button class="btn block" data-act="rg-repor" ${ad.versaoAnterior?'':'disabled'}>Repor versão anterior</button>
-    <div class="hint">Aceitar substitui só o campo escolhido e devolve o anúncio a Rascunho.</div>`;
+    ${!r.nova && ad.versaoAnterior ? '<div class="banner ok"><div>Nova versão aceite.</div><button class="x" data-act="rg-repor">Repor versão anterior</button></div>' : ''}</div>`;
 }
 // Mantém os avisos «campo vs notas» em dia: desaparecem assim que o agente corrige o campo ou as notas, e surgem se passar a haver conflito.
 function syncConflitos(ad){
@@ -1693,25 +1694,28 @@ function refreshStep3(){
   syncConflitos(ad);
   const coh = coherenceOf(ad);
   const exp = ad.exportacoes.length ? `<div class="card"><h2>Histórico de exportações</h2>${ad.exportacoes.slice().reverse().map(x=>`<div class="log"><strong>${esc(x.canal)}</strong><span>${fmtDate(x.data)} · ${esc(x.resultado)}</span></div>`).join('')}</div>` : '';
+  const discs = discCards(ad);
   let msg = '';
   if (coh === 'Não aplicável') msg = 'O anúncio não tem fotografias, por isso a coerência não se aplica. Fica em Rascunho e não pode ser exportado.';
   else if (!ad.coerenciaVerificada) msg = 'A coerência ainda não foi verificada com as notas e o texto atuais. Toque em «Verificar coerência».';
   else if (approved(ad).length === 0) msg = 'Sem características aprovadas a partir das fotografias, a coerência fica Pendente.';
-  else if (coh === 'Pendente') msg = 'Há discrepâncias por resolver. A exportação fica desativada até resolver todas.';
+  else if (coh === 'Pendente') msg = 'Há discrepâncias por resolver. O botão Exportar fica desativado até resolver todas.';
   else msg = 'Sem discrepâncias por resolver.';
-  const est = ad.estado;
-  $('#ptop').innerHTML = `${chipEstado(est)}<strong style="color:${coh==='Validada'?'#2E7D32':coh==='Pendente'?'#B7791F':'var(--muted)'}">Coerência: ${esc(coh)}</strong>`;
-  $('#coh').innerHTML = `${(ad.discrepancias||[]).length || coh !== 'Validada' ? `<div class="hint">${esc(msg)}</div>` : ''}${discCards(ad)}
-    <div class="row">${ad.fotos.length?'<button class="btn small" data-act="coh-run">Verificar coerência</button>':''}<button class="btn small" data-act="add-foto">+ Adicionar fotografia</button></div>${exp}`;
+  $('#coh').innerHTML = `<div class="card"><div class="row spread"><h2>Coerência texto ↔ fotografias</h2>${chipCoer(coh)}</div><div class="hint">${esc(msg)}</div>${discs}
+    <div class="row"><button class="btn small" data-act="coh-run">Verificar coerência</button><button class="btn small" data-act="add-foto">Adicionar foto</button></div></div>${exp}`;
+  refreshRegen(); refreshStaging();
   const falta = missingForConcluido(ad);
+  const est = ad.estado;
   const podeExp = (est === 'Concluído' || est === 'Publicado') && coh !== 'Pendente';
-  $('#savebox').innerHTML = `<label class="rowcheck"><input type="checkbox" id="p-rev" ${ad.revisado?'checked':''}> Revi o anúncio</label>
+  $('#savebox').innerHTML = `<div class="card">
+    <label class="checkline"><input type="checkbox" id="p-rev" ${ad.revisado?'checked':''}> Revi o anúncio e confirmo o texto, o preço e as características.</label>
     ${falta.length?`<div class="hint">Para ficar Concluído falta: ${esc(falta.join(', '))}.</div>`:`<div class="hint">Tudo pronto para ficar Concluído.</div>`}
     <div class="row">${chipEstado(est)}</div>
     <button class="btn primary block" data-act="guardar">Guardar</button>
   </div>`;
   void podeExp;
 }
+
 /* ----- Definições e Notas ----- */
 function settingsBody(){
   const logs = S.logs.length ? S.logs.map(l=>`<div class="log"><div class="row spread"><strong>${esc(l.tipo)}</strong><span class="chip ${l.estado==='sucesso'||l.estado==='registado'?'ok':l.estado==='cancelado'?'':'bad'}">${esc(l.estado)}</span></div><span class="hint">${fmtDate(l.data)}${l.modelo&&l.modelo!=='—'?` · ${esc(l.modelo)}`:''}${l.erro?` · ${esc(l.erro)}`:''}</span></div>`).join('') : '<div class="hint">Ainda não há registos.</div>';
@@ -1790,8 +1794,8 @@ function screenCompare(){
 }
 function screenExport(){
   const ad = curAd(); if (!ad){ V.name='list'; return screenTab(); }
-  const e = V.exp; let body = '', title = 'Exportar anúncio';
-  const sel = ad.canaisSel;
+  const e = V.exp;
+  let body = '';
   if (e.stage === 'setup'){
     const sel = ad.canaisSel;
     body = `<div class="card"><h2>Canais</h2>${CANAIS.map(c=>`<label class="checkline"><input type="checkbox" data-canal="${c.id}" ${sel.includes(c.id)?'checked':''}> ${esc(c.nome)} <span class="chip">${c.tipo==='portal'?'portal':c.tipo==='rede'?'rede social':'ficheiro'}</span></label>`).join('')}</div>
@@ -1807,16 +1811,11 @@ function screenExport(){
     ${e.blockers && e.blockers.length ? `<div class="banner bad" role="alert"><div><strong>Exportação bloqueada</strong><ul style="margin:6px 0 0;padding-left:18px">${e.blockers.map(b=>`<li>${esc(b)}</li>`).join('')}</ul></div></div>`:''}
     <button class="btn primary block" data-act="x-validate">Validar e pré-visualizar</button>`;
   } else {
-    title = 'Resultado da exportação';
-    const canais = CANAIS.filter(c => sel.includes(c.id));
-    const fal = e.falhas || {};
-    body = canais.map(c => {
-      if (c.tipo === 'pdf') return `<div class="card"><strong>${esc(c.nome)}</strong>${fal.pdf?`<div class="err">Falha: ${esc(fal.pdf)}</div>`:e.pdfOk?'<div style="color:#2E7D32;font-weight:700">Pronto ✓</div>':'<div class="hint">Por gerar</div>'}<button class="btn small" data-act="x-pdf">${e.pdfOk?'Partilhar':'Gerar e partilhar PDF'}</button></div>`;
-      const conf = ad.canaisConfirmados[c.id];
-      return `<div class="card"><strong>${esc(c.nome)}</strong>${conf?'<div style="color:#2E7D32;font-weight:700">Publicado ✓</div>':'<div style="color:#B7791F;font-weight:700">Pronto — confirme a publicação</div>'}<button class="btn ${conf?'small':'primary'}" data-act="x-pub" data-c="${c.id}">${conf?'Anular confirmação':`Já publiquei neste canal (${esc(c.nome)})`}</button></div>`;
-    }).join('') + `${Object.keys(fal).length?'<button class="btn block" data-act="x-repeat">Repetir canais falhados</button>':''}
-    <div class="row"><strong>Estado do anúncio:</strong>${chipEstado(ad.estado)}</div>
-    <div class="banner info">No protótipo a publicação é simulada: o canal só fica Publicado depois de o agente confirmar (reversível).</div>`;
+    const canais = CANAIS.filter(c => ad.canaisSel.includes(c.id));
+    body = `<div class="banner info">A publicação automática nos portais e redes sociais não está integrada nesta versão. Copie o texto, descarregue as imagens, publique no canal e confirme aqui.</div>
+    <div class="card"><label class="checkline"><input type="checkbox" id="x-confirm" ${e.confirmado?'checked':''}> Revi esta pré-visualização e autorizo a exportação.</label></div>
+    ${canais.map(c => channelCard(ad, c, e)).join('')}
+    <button class="btn block" data-act="x-back">Voltar à seleção de canais</button>`;
   }
   return header('Exportar', '', 'both', refLine(ad)) + `<main id="main">${body}</main>`;
 }
@@ -1838,7 +1837,7 @@ function fichaCampos(ad){
   if (fe.length) f.push(['Características', fe.join(', ')]);
   return f.filter(x => String(x[1]||'').trim());
 }
-function channelParts(ad, c){
+function channelText(ad, c){
   const preco = parseArea(ad.preco) > 0 ? fmtEUR(parseArea(ad.preco)) : '';
   const ficha = `${ad.tipologia} · ${parseArea(ad.area).toLocaleString('pt-PT')} m²${ad.localizacao?` · ${ad.localizacao}`:''}${preco?` · ${preco}`:''}`;
   const nota = (ad.decoradas||[]).length ? `\n\nNota: ${(ad.decoradas||[]).length} imagem(ns) foram decoradas virtualmente e estão identificadas como tal.` : '';
@@ -1865,14 +1864,10 @@ function channelCard(ad, c, e){
     <a class="btn small block" href="${CANAL_LINK[c.id]}" target="_blank" rel="noopener noreferrer">Abrir ${esc(c.nome)}</a>
     <button class="btn ${conf?'':'primary'}" data-act="x-pub" data-c="${c.id}" ${dis}>${conf?'Publicação confirmada ✓ (anular)':'Já publiquei neste canal'}</button></div>`;
 }
-function channelText(ad, c){
-  const p = channelParts(ad, c);
-  return c.tipo === 'portal' ? `${p.titulo}\n\n${p.ficha}\n\n${p.texto}` : `${p.titulo}\n${p.ficha}\n\n${p.texto}`;
-}
-function channelCard(){ return ''; }
+
 /* ---------- Ações ---------- */
 function go(name, extra){ Object.assign(V, {name}, extra||{}); render(); }
-function openAd(id){ const ad = getAd(id); V.formErr = null; V.fileErrors = []; V.audioErr = null; V.editMode = !!ad.gerado; V.conf = false; V.manualOK = false; V.menu = null; go('edit', {adId:id, step: ad.gerado ? 3 : (ad.extraido ? 2 : 1)}); }
+function openAd(id){ const ad = getAd(id); V.formErr = null; V.fileErrors = []; V.audioErr = null; go('edit', {adId:id, step: ad.gerado ? 3 : (ad.extraido ? 2 : 1)}); }
 function ensureValidStep(ad){ if (V.step === 3 && !ad.titulo && !ad.descricao) V.step = 2; }
 
 async function addFotos(files){
@@ -1928,7 +1923,7 @@ async function gerar(){
   V.formErr = validateForm(ad);
   if (Object.keys(V.formErr).length){ render(); const el = $('.field.invalid input'); if (el) el.focus(); return; }
   ad.tipologia = ad.tipologia.trim();
-  ad.localizacao = sanitizeNotes(ad.localizacao).texto.trim(); ad.freguesia = sanitizeNotes(ad.freguesia||'').texto.trim();
+  ad.localizacao = sanitizeNotes(ad.localizacao).texto.trim();
   const sn = sanitizeNotes(ad.notas);
   if (sn.alterado){ ad.notas = sn.texto; toast('A morada exata foi substituída por «[morada]». Indique a freguesia, se quiser.'); }
   ad.erro = null; touch(ad);
@@ -1941,15 +1936,13 @@ async function gerar(){
   }
   await runExtraction(ad);
 }
-let loadTok = null;
 async function runExtraction(ad){
   if (!online()){ ad.fila = true; touch(ad); render(); toast('Sem ligação: pedido em fila.'); return; }
   ad.fila = false; showLoading('A analisar fotografias…', { ms: EXTR_TIMEOUT_MS, cancel: true, rostos: true });
   try {
     const feats = await aiExtract(ad);
-    if (tok.c) return;
     applyFeatures(ad, feats);
-    ad.erro = null; ad.modoLocal = false; touch(ad); hideLoading(); V.step = 2; V.conf = false; render();
+    ad.erro = null; ad.modoLocal = false; touch(ad); hideLoading(); V.step = 2; render();
   } catch(e){
     if (e && e.kind === 'cancelado'){ hideLoading(); ad.erro = null; touch(ad); render(); toast('Extração cancelada. Os seus dados ficam guardados.'); return; }
     hideLoading(); ad.erro = { passo:'Extração de características', msg: errMsg(e), detalhe: e.detail }; ad.estado = 'Rascunho'; touch(ad); render();
@@ -1970,7 +1963,7 @@ async function runGenerate(ad){
     V.titulosAlt = { id: ad.id, lista: _alt || [] };
     ad.versaoAnterior = null; Object.assign(ad, g); ad.gerado = true; ad.modoLocal = false; ad.manual = false; ad.sigGeracao = genSig(ad);
   } catch(e){
-    hideLoading(); ad.erro = { passo:'Geração do anúncio', msg: errMsg(e), detalhe: e.detail }; ad.estado = 'Rascunho'; touch(ad); V.editMode = false; V.step = 3; V.name = 'edit'; render(); return;
+    hideLoading(); ad.erro = { passo:'Geração do anúncio', msg: errMsg(e), detalhe: e.detail }; ad.estado = 'Rascunho'; touch(ad); V.step = 2; render(); return;
   }
   setLoading('A validar coerência…');
   const assumidas = new Set((ad.discrepancias||[]).filter(d => d.decisao === 'descartada').map(d => d.afirmacao.toLowerCase()));
@@ -2000,7 +1993,7 @@ async function regenerar(ad){
   if (!online()){ r.erro = 'Falha ao contactar o servidor. O texto atual mantém-se.'; refreshRegen(); return; }
   if (ad.fotos.length && ad.sigGeracao && ad.sigGeracao !== genSig(ad)){
     ad.regenPend = { instrucoes: r.instr || '', alvo: Object.assign({}, alvo) };
-    toast('As fotografias ou as características mudaram: a extração corre primeiro.'); V.name = 'edit'; V.editMode = false; await runExtraction(ad); return;
+    toast('As fotografias ou as características mudaram: a extração corre primeiro.'); await runExtraction(ad); return;
   }
   await gerarNova(ad, r.instr || '', alvo);
 }
@@ -2054,9 +2047,7 @@ document.addEventListener('pointerdown', ev => {
   host.appendChild(sp); setTimeout(() => sp.remove(), 600);
 }, { passive: true });
 document.addEventListener('click', async ev => {
-  const t = ev.target.closest('[data-act]');
-  if (V.menu && !(t && t.dataset.act === 'menu') && !ev.target.closest('.menu-pop')){ V.menu = null; render(); }
-  if (!t) return;
+  const t = ev.target.closest('[data-act]'); if (!t) return;
   const act = t.dataset.act; const ad = curAd();
   switch(act){
     case 'ai-cancel': cancelAI(); break;
@@ -2125,7 +2116,7 @@ document.addEventListener('click', async ev => {
     case 'to-proposta': await conferirEGerar(ad); break;
     case 'conf-run': ad.confNotas = null; await conferirNotas(ad); render(); break;
     case 'd-campo-manter': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); d.decisao = 'descartada'; discChanged(ad); break; }
-    case 'd-campo-ir': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); V.step = 1; render(); const el = $(d.campo === 'area' ? '#f-area' : '#f-tip'); if (el){ el.scrollIntoView({block:'center'}); el.focus(); } toast(`Corrija o campo ${d.campo === 'area' ? 'Área' : 'Tipologia'} (ou as notas) e volte à proposta. Se o título ou a descrição mencionam o valor antigo, edite-os.`); break; }
+    case 'd-campo-ir': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); V.step = 1; render(); const el = $({area:'#f-area', localizacao:'#f-loc'}[d.campo] || '#f-tip'); if (el){ el.scrollIntoView({block:'center'}); el.focus(); } toast(`Corrija o campo ${{area:'Área', localizacao:'Localização'}[d.campo] || 'Tipologia'} (ou as notas) e volte à proposta. Se o título ou a descrição mencionam o valor antigo, edite-os.`); break; }
     case 'd-keep': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id); applyDisc(ad, d, d.sugestao); d.decisao='mantida'; discChanged(ad); break; }
     case 'd-drop': { const d = ad.discrepancias.find(x=>x.id===t.dataset.id);
       const ok = await dialog({ title:'Descartar o aviso?', text:`<div>A afirmação <strong>«${esc(d.afirmacao||'')}»</strong> <u>não tem suporte nas fotografias</u>. Se descartar, ela fica no anúncio e a responsabilidade passa a ser sua.</div><div class="hint">Pode mudar de ideias em «Alterar decisão».</div>`, ok:'Descartar e assumir', cancel:'Voltar', danger:true });
@@ -2221,8 +2212,8 @@ document.addEventListener('input', ev => {
   if (t.dataset.edit){ ad.versaoAnterior = null; if (ad.gerado){ markEdited(ad); if (ad.discrepancias.length === 0 || true){ /* RN09 */ } } if (V.step === 3) refreshStep3(); }
   if (t.dataset.price){ ad.precoNota = ad.precoNota; ad.estado = ad.estado==='Publicado' ? 'Publicado' : computeEstado(ad); if (V.step === 3) refreshStep3(); }
   if (['tipologia','area','localizacao'].includes(t.dataset.bind)){ if (V.formErr){ delete V.formErr[t.dataset.bind]; } }
-  if ((t.dataset.bind === 'notas' || t.dataset.bind === 'tipologia' || t.dataset.bind === 'area') && !ad.gerado){ ad.confNotas = null; }   // a conferência das notas repete-se com os dados novos
-  if ((t.dataset.bind === 'tipologia' || t.dataset.bind === 'area') && ad.gerado){ markEdited(ad); syncConflitos(ad); }
+  if ((['notas','tipologia','area','localizacao'].includes(t.dataset.bind)) && !ad.gerado){ ad.confNotas = null; }   // a conferência das notas repete-se com os dados novos
+  if ((['tipologia','area','localizacao'].includes(t.dataset.bind)) && ad.gerado){ markEdited(ad); syncConflitos(ad); }
   if (ad.gerado && t.dataset.bind === 'notas'){ markEdited(ad); if (V.step === 3) refreshStep3(); }
   touch(ad);
 });
@@ -2267,10 +2258,13 @@ async function conferirEGerar(ad){
   const precisa = ad.fotos.length && String(ad.notas||'').trim() && approved(ad).length;
   if (precisa && ad.confNotas !== 'ok'){
     await conferirNotas(ad);
-    if ((ad.discrepancias||[]).some(d => !d.decisao)){ V.step = 2; V.conf = true; render(); const c = $('#conf-card'); if (c) c.scrollIntoView({block:'start', behavior:'smooth'}); toast('Há afirmações das notas por resolver.'); return; }
+    if ((ad.discrepancias||[]).some(d => !d.decisao)){ V.step = 2; render(); const c = document.querySelector('.disc:not(.done)') || $('#conf-card'); if (c) c.scrollIntoView({block:'center', behavior:'smooth'}); toast('Há afirmações das notas por resolver.'); return; }
     if ((ad.discrepancias||[]).length === 0) toast('As notas batem certo com as fotografias.');
   }
-  if ((ad.discrepancias||[]).some(d => !d.decisao) && ad.confNotas === 'ok'){ V.conf = true; render(); toast('Resolva primeiro as afirmações por resolver.'); return; }
+  if ((ad.discrepancias||[]).some(d => !d.decisao) && ad.confNotas === 'ok'){
+    const f = ad.discrepancias.find(d => !d.decisao); V.step = 2; render();
+    const el = document.querySelector('.disc:not(.done)') || $('#conf-card'); if (el) el.scrollIntoView({block:'center', behavior:'smooth'});
+    toast(`Falta decidir: ${f.afirmacao}`); return; }
   await runGenerate(ad);
 }
 async function runGenerateOrLocal(ad){
