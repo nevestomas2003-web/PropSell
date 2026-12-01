@@ -1814,7 +1814,7 @@ async function transcreverAudio(ad){
     hideLoading();
     if (!r.ok){
       if (r.status === 401){ sessionLost(); return; }
-      const msg = r.status === 503 ? 'A transcrição não está disponível neste ambiente. Dite com o teclado.' : r.status === 413 ? ((d && d.message) || 'Áudio demasiado grande para transcrever.') : r.status === 403 ? 'O período de teste terminou. Crie uma conta para continuar.' : r.status === 429 ? ((d && d.message) || 'Limite de pedidos atingido.') : 'Não foi possível transcrever o áudio. Tente outra vez ou dite com o teclado.';
+      const msg = r.status === 503 ? 'A transcrição não está disponível neste ambiente. Dite com o teclado.' : r.status === 413 ? ((d && d.message) || 'Áudio demasiado grande para transcrever.') : r.status === 403 ? 'O período de teste terminou. Crie uma conta para continuar.' : r.status === 429 ? ((d && d.message) || 'Limite de pedidos atingido.') : 'Não foi possível transcrever o áudio. Tente outra vez ou dite com o teclado.' + (d && d.detalhe ? ' (' + d.detalhe + ')' : '');
       await dialog({title:'Transcrição indisponível', text:`<div>${esc(msg)}</div>`, ok:'Fechar'}); return;
     }
     refreshPerfil();

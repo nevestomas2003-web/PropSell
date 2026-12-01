@@ -7,7 +7,7 @@ import * as C from '../lib/config.mjs';
 import { sessaoDe, usoHoje, geracoesTrial, estadoTrial, erro as erroApi, registo } from '../lib/auth.mjs';
 import { validarAudioDataUrl, tipoAudio, suspeitaInjecao, SISTEMA_DADOS } from '../lib/validar.mjs';
 
-const MODEL = process.env.TRANSCRIBE_MODEL || 'gemini-2.5-flash';
+const MODEL = process.env.TRANSCRIBE_MODEL || 'gemini-3.8-flash';
 const MAX_B64 = 4_000_000; // limite de ~6 MB do corpo de uma função Netlify
 const MIME = { mp3: 'audio/mp3', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4' };
 
@@ -63,11 +63,16 @@ export default async (req) => {
       }),
     });
   } catch (e) {
-    return json({ error: 'rede', message: 'Não foi possível contactar o serviço de transcrição.' }, 502);
+    console.error('transcrever rede', e && e.message);
+    return json({ error: 'rede', message: 'Não foi possível contactar o serviço de transcrição.', detalhe: String(e && e.message || e).slice(0, 200) }, 502);
   }
   if (r.status === 429) return json({ error: 'limite', message: 'Limite de pedidos atingido. Tente daqui a pouco.' }, 429);
   if (r.status === 402) return json({ error: 'creditos', message: 'Sem créditos de IA.' }, 402);
-  if (!r.ok) return json({ error: 'modelo', message: `Erro do serviço de transcrição (${r.status}).` }, 502);
+  if (!r.ok) {
+    let det = ''; try { det = (await r.text()).replace(/\s+/g, ' ').slice(0, 300); } catch {}
+    console.error('transcrever gemini', r.status, MODEL, det);
+    return json({ error: 'modelo', message: `Erro do serviço de transcrição (${r.status}).`, detalhe: `${MODEL}: ${det}` }, 502);
+  }
 
   const d = await r.json();
   const texto = ((d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || []).map((p) => p.text || '').join('').trim().slice(0, 20000);
